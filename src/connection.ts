@@ -33,7 +33,8 @@ import SqlBatchPayload from './sqlbatch-payload';
 import MessageIO from './message-io';
 import { Parser as TokenStreamParser } from './token/token-stream-parser';
 import { Transaction, ISOLATION_LEVEL, assertValidIsolationLevel } from './transaction';
-import { ConnectionError, RequestError } from './errors';
+import { ConnectionError, InputError, RequestError } from './errors';
+import { isTemporalType } from './data-types/temporal';
 import { connectInParallel, connectInSequence } from './connector';
 import { name as libraryName } from './library';
 import { versions } from './tds-versions';
@@ -404,6 +405,7 @@ export interface InternalConnectionOptions {
   trustServerCertificate: boolean;
   useColumnNames: boolean;
   useUTC: boolean;
+  useNewTypes: boolean;
   workstationId: undefined | string;
   lowerCaseGuids: boolean;
 }
@@ -861,6 +863,15 @@ export interface ConnectionOptions {
    * (default: `true`).
    */
   useUTC?: boolean;
+
+  /**
+   * Enables the new datatype representations. Currently, `date`, `time` and
+   * `datetime2` use the exported Temporal implementation, independently of
+   * `useUTC`. Other datatype migrations are not implied by this option.
+   *
+   * (default: `false`).
+   */
+  useNewTypes?: boolean;
 
   /**
    * The workstation ID (WSID) of the client, default os.hostname().
@@ -1348,6 +1359,7 @@ class Connection extends EventEmitter {
         trustServerCertificate: false,
         useColumnNames: false,
         useUTC: true,
+        useNewTypes: false,
         workstationId: undefined,
         lowerCaseGuids: false
       }
@@ -1754,6 +1766,14 @@ class Connection extends EventEmitter {
         }
 
         this.config.options.useUTC = config.options.useUTC;
+      }
+
+      if (config.options.useNewTypes !== undefined) {
+        if (typeof config.options.useNewTypes !== 'boolean') {
+          throw new TypeError('The "config.options.useNewTypes" property must be of type boolean.');
+        }
+
+        this.config.options.useNewTypes = config.options.useNewTypes;
       }
 
       if (config.options.workstationId !== undefined) {
@@ -2738,7 +2758,14 @@ class Connection extends EventEmitter {
    * @private
    */
   resolveRequestParameter(parameter: Parameter): ResolvedParameter {
-    return resolveParameter(parameter, this.databaseCollation, this.config.options);
+    try {
+      return resolveParameter(parameter, this.databaseCollation, this.config.options);
+    } catch (error) {
+      if (this.config.options.useNewTypes && (isTemporalType(parameter.type.name) || parameter.type.name === 'TVP')) {
+        throw new InputError(`Input parameter '${parameter.name}' could not be validated`, { cause: error });
+      }
+      throw error;
+    }
   }
 
   /**
@@ -2798,10 +2825,13 @@ class Connection extends EventEmitter {
     }));
 
     if (request.parameters.length) {
+      const declarationParameters = this.config.options.useNewTypes ?
+        request.parameters.map((parameter, index) => ({ ...parameter, scale: request.resolvedParameters[index].data.scale ?? parameter.scale })) :
+        request.parameters;
       parameters.push(this.resolveRequestParameter({
         type: TYPES.NVarChar,
         name: 'params',
-        value: request.makeParamsParameter(request.parameters),
+        value: request.makeParamsParameter(declarationParameters),
         output: false,
         length: undefined,
         precision: undefined,
@@ -3005,6 +3035,29 @@ class Connection extends EventEmitter {
   prepare(request: Request, options?: ExecutionOptions): void
 
   prepare(request: Request, options?: ExecutionOptions) {
+    let declarationParameters = request.parameters;
+    if (this.config.options.useNewTypes) {
+      try {
+        declarationParameters = request.parameters.map((parameter) => {
+          if (isTemporalType(parameter.type.name)) {
+            const resolved = this.resolveRequestParameter({ ...parameter, value: null });
+            return { ...parameter, ...resolved.data };
+          }
+          if (parameter.type.name === 'TVP') {
+            this.resolveRequestParameter(parameter);
+          }
+          return parameter;
+        });
+      } catch (error) {
+        if (!(error instanceof Error)) {
+          throw error;
+        }
+        request.error = error;
+        request.preparing = true;
+        process.nextTick(() => request.callback(error));
+        return;
+      }
+    }
     const parameters: ResolvedParameter[] = [];
 
     parameters.push(this.resolveRequestParameter({
@@ -3020,7 +3073,7 @@ class Connection extends EventEmitter {
     parameters.push(this.resolveRequestParameter({
       type: TYPES.NVarChar,
       name: 'params',
-      value: request.parameters.length ? request.makeParamsParameter(request.parameters) : null,
+      value: declarationParameters.length ? request.makeParamsParameter(declarationParameters) : null,
       output: false,
       length: undefined,
       precision: undefined,
@@ -3113,7 +3166,8 @@ class Connection extends EventEmitter {
 
         executeParameters.push(this.resolveRequestParameter({
           ...parameter,
-          value: parameters ? parameters[parameter.name] : null
+          value: parameters ? parameters[parameter.name] :
+            this.config.options.useNewTypes && isTemporalType(parameter.type.name) ? undefined : null
         }));
       }
     } catch (error: any) {

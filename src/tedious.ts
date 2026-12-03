@@ -10,6 +10,8 @@ import { TYPES } from './data-type';
 import { ISOLATION_LEVEL } from './transaction';
 import { versions as TDS_VERSION } from './tds-versions';
 
+export { Temporal } from '@js-temporal/polyfill';
+
 const library = { name: name };
 
 export function connect(config: ConnectionConfiguration, connectListener?: (err?: Error) => void) {

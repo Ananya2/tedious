@@ -59,6 +59,7 @@
     ]
   },
   "dependencies": {
+    "@js-temporal/polyfill": "0.5.1",
     "@azure/core-auth": "^1.10.1",
     "@azure/identity": "^4.14.1",
     "@azure/keyvault-keys": "^4.10.2",

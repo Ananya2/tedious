@@ -1,4 +1,6 @@
 import type WritableTrackingBuffer from '../tracking-buffer/writable-tracking-buffer';
+import { Temporal } from '@js-temporal/polyfill';
+import { type ParameterData } from '../data-type';
 
 const MILLISECONDS_PER_DAY = 86_400_000;
 
@@ -89,4 +91,101 @@ export function writeTimeOfDay(buffer: WritableTrackingBuffer, value: TemporalVa
     case 7:
       buffer.writeUInt40LE(timestamp);
   }
+}
+
+export type NewTemporalType = 'Date' | 'Time' | 'DateTime2';
+type NewTemporalValue = Temporal.PlainDate | Temporal.PlainTime | Temporal.PlainDateTime;
+const FIRST_DATE = new Temporal.PlainDate(1, 1, 1);
+const LAST_DAY = 3652058;
+
+export function isTemporalType(name: string): boolean {
+  return ['Date', 'Time', 'DateTime2', 'DateTimeOffset', 'DateTime', 'SmallDateTime', 'DateTimeN'].includes(name);
+}
+
+export function assertNewTemporalSupport(name: string): void {
+  if (isTemporalType(name) && name !== 'Date' && name !== 'Time' && name !== 'DateTime2') {
+    throw new TypeError(`${name} is not supported with useNewTypes yet.`);
+  }
+}
+
+export function validateTemporalScale(scale: unknown): number {
+  if (typeof scale !== 'number' || !Number.isInteger(scale) || scale < 0 || scale > 7) {
+    throw new RangeError('Temporal scale must be an integer from 0 through 7.');
+  }
+  return scale;
+}
+
+function nanosecondsOfDay(value: Temporal.PlainTime | Temporal.PlainDateTime): number {
+  return ((value.hour * 60 + value.minute) * 60 + value.second) * 1e9 +
+    value.millisecond * 1e6 + value.microsecond * 1e3 + value.nanosecond;
+}
+
+export function resolveNewTemporal(name: string, value: unknown, scale?: number): ParameterData<NewTemporalValue | null> {
+  assertNewTemporalSupport(name);
+  const resolvedScale = name === 'Date' ? undefined : validateTemporalScale(scale === undefined ? 7 : scale);
+  if (value === null) {
+    return name === 'Date' ? { value: null } : { value: null, scale: resolvedScale };
+  }
+
+  const constructor = name === 'Date' ? Temporal.PlainDate : name === 'Time' ? Temporal.PlainTime : Temporal.PlainDateTime;
+  if (!(value instanceof constructor)) {
+    throw new TypeError(`${name} requires an instance of the exported Temporal.${constructor.name}, or null.`);
+  }
+
+  if (value instanceof Temporal.PlainDate || value instanceof Temporal.PlainDateTime) {
+    const year = value.withCalendar('iso8601').year;
+    if (year < 1 || year > 9999) {
+      throw new RangeError('Temporal date must be between 0001-01-01 and 9999-12-31.');
+    }
+  }
+
+  if (value instanceof Temporal.PlainTime || value instanceof Temporal.PlainDateTime) {
+    if (nanosecondsOfDay(value) % (10 ** (9 - resolvedScale!)) !== 0) {
+      throw new RangeError('Temporal value has more fractional precision than its scale.');
+    }
+  }
+
+  return name === 'Date' ? { value } : { value, scale: resolvedScale };
+}
+
+export function writeNewTemporal(buffer: WritableTrackingBuffer, parameter: ParameterData, name: NewTemporalType): void {
+  const { value, scale } = resolveNewTemporal(name, parameter.value, parameter.scale);
+  if (value === null) {
+    buffer.writeUInt8(0);
+    return;
+  }
+
+  const timeBytes = name === 'Date' ? 0 : timeLength(scale);
+  const data = Buffer.alloc(timeBytes + (name === 'Time' ? 0 : 3));
+  if (value instanceof Temporal.PlainTime || value instanceof Temporal.PlainDateTime) {
+    data.writeUIntLE(nanosecondsOfDay(value) / (10 ** (9 - scale!)), 0, timeBytes);
+  }
+  if (value instanceof Temporal.PlainDate || value instanceof Temporal.PlainDateTime) {
+    const date = value instanceof Temporal.PlainDateTime ? value.toPlainDate() : value;
+    data.writeUIntLE(FIRST_DATE.until(date.withCalendar('iso8601'), { largestUnit: 'day' }).days, timeBytes, 3);
+  }
+
+  buffer.writeUInt8(data.length);
+  buffer.writeBuffer(data);
+}
+
+export function dateFromDays(days: number): Temporal.PlainDate {
+  if (!Number.isInteger(days) || days < 0 || days > LAST_DAY) {
+    throw new RangeError('Invalid temporal day count.');
+  }
+  return FIRST_DATE.add({ days });
+}
+
+export function timeFromUnits(units: number, scale: number): Temporal.PlainTime {
+  if (!Number.isSafeInteger(units) || units < 0 || units >= 86400 * (10 ** scale)) {
+    throw new RangeError('Invalid temporal time of day.');
+  }
+  let nanos = units * (10 ** (9 - scale));
+  const hour = Math.floor(nanos / 3.6e12);
+  nanos %= 3.6e12;
+  const minute = Math.floor(nanos / 6e10);
+  nanos %= 6e10;
+  const second = Math.floor(nanos / 1e9);
+  nanos %= 1e9;
+  return new Temporal.PlainTime(hour, minute, second, Math.floor(nanos / 1e6), Math.floor(nanos / 1e3) % 1000, nanos % 1000);
 }

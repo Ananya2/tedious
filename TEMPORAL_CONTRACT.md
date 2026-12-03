@@ -1,16 +1,20 @@
 # Temporal transport contract and regression baseline
 
-Status: **proposed contract, not an implemented API**. This is the bounded
-S10.1 / AB#51030 deliverable. Native behavior changes require explicit contract
-and implementation-slice approval. The existing `Date` API and defaults are
-unchanged.
+Status: **AB#51031 implements the approved exact `date`, `time` and `datetime2`
+slice in this fork**. The requester approved implementation on 2026-12-04 with
+one shared `useNewTypes` switch, replacing the proposed temporal-only option.
+Offset and legacy conversions below remain proposed for AB#51032/51033.
+The existing flag-off `Date` API and defaults are unchanged. Package publication,
+upstream integration and complete MVP/platform qualification are not implied.
 
 ## Scope and provenance
 
 - The implementation destination is `Ananya2/tedious`, explicitly selected by
   the requester. It is not a private package registry or an authorization to
   publish packages or contribute to `tediousjs/tedious`.
-- Branch: `temporal/51030-contract-baseline`.
+- Baseline branch: `temporal/51030-contract-baseline` (merged).
+- Implementation branch: `temporal/51031-exact-transport`, based on
+  `c608c2dcd37c1cc2a9ed46f2af2acd4d840ff2d5`.
 - Fork base: `61fb18413ed1a06799ae79a11f0466693ad20e86`, matching
   `origin/master` when work began. The package identifies itself as
   `tedious@0.0.0-dev`; it is not the Prisma consumer's released `20.3.8`.
@@ -20,16 +24,19 @@ unchanged.
   `datetimeoffset(0..7)`. Legacy `datetime` and `smalldatetime` are separately
   reviewable. Decimal is independently owned and is not a prerequisite.
 - Excluded: temporal tables, `rowversion`/`timestamp`, aliases, new ORM APIs,
-  catalog/DDL implementation, native transport fixes and package publication.
+  catalog/DDL implementation, decimal changes and package publication.
 
 The accompanying [evidence receipt](TEMPORAL_BASELINE_EVIDENCE.md) distinguishes
 source inspection, executable reproductions, public-contract feasibility and
 unverified integration requirements.
 
-## Proposed native API
+## Native API and remaining proposals
 
-Use one connection option, `options.useTemporal: boolean`, default `false`.
-This name is a proposal, not an available option. Omitted/false keeps today's
+Use one connection option, `options.useNewTypes: boolean`, default `false`.
+This is the shared opt-in for new datatype representations, not a per-family
+flag. In this slice it implements only the three modern types below; decimal
+and other migrations remain separate. It does not duplicate or alias upstream
+PR 1839's proposed read-only `decimalAsString` option. Omitted/false keeps today's
 accepted inputs, `Date` outputs, `useUTC` interpretation and sidecar behavior.
 Do not silently fix the legacy path as part of enabling the new path.
 
@@ -40,20 +47,47 @@ With the option enabled:
 | `date` | `Temporal.PlainDate` | Calendar day; years 0001..9999 |
 | `time(p)` | `Temporal.PlainTime` | Time of day, exact to declared `p` |
 | `datetime2(p)` | `Temporal.PlainDateTime` | Local calendar fields, exact to `p` |
-| `datetimeoffset(p)` | Fixed-offset `Temporal.ZonedDateTime` | Instant and the supplied whole-minute offset |
-| `datetime` | `Temporal.PlainDateTime` with SQL storage-value millisecond labels | Native 1/300-second tick identity, not exact rational ticks as nanoseconds |
-| `smalldatetime` | `Temporal.PlainDateTime` | Stored whole-minute calendar value |
+| `datetimeoffset(p)` (planned, 51032) | Fixed-offset `Temporal.ZonedDateTime` | Instant and the supplied whole-minute offset |
+| `datetime` (planned, 51033) | `Temporal.PlainDateTime` with SQL storage-value millisecond labels | Native 1/300-second tick identity, not exact rational ticks as nanoseconds |
+| `smalldatetime` (planned, 51033) | `Temporal.PlainDateTime` | Stored whole-minute calendar value |
 
-Use `@js-temporal/polyfill@0.5.1` as the proposed explicit module-scoped
+`datetimeoffset`, `datetime` and `smalldatetime` conversion is explicitly
+refused in the new mode until its slice is implemented, rather than silently
+returning a `Date`. Unrelated existing datatypes retain their behavior.
+
+Use `@js-temporal/polyfill@0.5.1` as the explicit module-scoped
 implementation on Node 24 and the other supported Node versions. Its published
 engine requirement is Node >=12 and its license is ISC. Import the same
 implementation regardless of whether a host provides native Temporal. Do not
 mutate `globalThis`, silently fall back to `Date`, or require Node 26.
-Propose a `Temporal` namespace re-export from Tedious so callers can construct
+Tedious re-exports its `Temporal` namespace so callers can construct
 the exact supported classes without depending on package deduplication or an
-ambient native implementation. Dependency addition, this export and its types,
-and attribution are part of the subsequent approved implementation, not this
-baseline.
+ambient native implementation. The dependency, export and declarations are now
+implemented for 51031. The external package retains its ISC license; no library
+internals are copied into Tedious.
+
+Enable the mode on a connection, then construct values with the exported
+implementation. For example, inside a connected client's request:
+
+```js
+const { Request, TYPES, Temporal } = require('tedious');
+// Configure that client's Connection with options: { useNewTypes: true }.
+const request = new Request('SELECT @value', (error) => {
+  if (error) console.error(error);
+  connection.close();
+});
+request.addParameter('value', TYPES.DateTime2,
+  Temporal.PlainDateTime.from('2026-12-04T12:34:56.1234567'), { scale: 7 });
+request.on('row', (columns) => console.log(columns[0].value.toString()));
+connection.execSql(request);
+```
+
+Native temporal parameters require TDS 7.3.A or later. A prepare call requires
+only parameter names, types and optional scales, not values; values are validated
+when executing it. Supply explicit `null` for an output parameter's initial
+value or a typed SQL NULL. Omitted execution values are not implicit NULLs.
+For prepared output parameters, pass an explicit null in the `execute` value
+map as well (for example, `{ outputValue: null }`).
 
 Accept instances of the selected implementation with the exact class for the
 SQL type. Reject strings, `Date`, plain objects, named-zone `ZonedDateTime`
@@ -63,15 +97,18 @@ Acceptance of other Temporal implementations is not promised by this proposal
 and must not be added through structural duck typing without a concrete need.
 
 `useUTC` has no effect on the new representations. No host timezone or DST
-rules may enter calendar arithmetic, validation or serialization. Fixed-offset
+rules enter calendar arithmetic, validation or serialization. SQL uses the ISO
+calendar: non-ISO Temporal calendar annotations preserve their underlying ISO
+day and are returned in the ISO calendar, not as stored calendar annotations.
+Fixed-offset
 zones are required for `datetimeoffset`; preserve the numeric offset, not the
 original spelling (`Z` and `+00:00` mean the same stored offset).
 
 ## Precision, ranges and validation
 
 - `scale` is the SQL fractional-second precision for `time`, `datetime2` and
-  `datetimeoffset`. It must be an integer from 0 through 7. Proposed new-mode
-  default: 7, including typed nulls; an explicit 0 remains 0. Precision metadata
+  `datetimeoffset`. It must be an integer from 0 through 7. New-mode
+  default for the implemented types: 7, including typed nulls; an explicit 0 remains 0. Precision metadata
   is separate from the Temporal value, which does not retain declared scale.
 - For these three exact types, nanoseconds must be divisible by
   `10 ** (9 - scale)`. Reject excess precision rather than truncating, rounding,
@@ -89,8 +126,10 @@ original spelling (`Z` and `+00:00` mean the same stored offset).
   existing public contract rather than being silently converted to null.
 - Reject invalid class, range, scale, offset and nonrepresentable precision at
   the owning input boundary before that operation writes request bytes, where
-  knowable. Retain the existing parameter-named `InputError` wrapping and
-  original cause; do not introduce a parallel error hierarchy.
+  knowable. Normal RPC validation retains the existing parameter-named
+  `RequestError` (`EPARAM`) and cause. Prepared resolution and writer failures
+  use parameter-named `InputError` with the original cause; no parallel error
+  hierarchy is introduced.
 - Server values with impossible metadata/ranges must produce explicit decode
   errors, never clipped values. Existing request error/completion and connection
   discard rules still apply. Prove safe reuse or explicit discard in later
@@ -130,25 +169,30 @@ fixing native Tedious conversion. Neither legacy fix may change the default
 
 ## Transport-path audit and implementation gates
 
-No path below supports the proposed mode yet.
+The status below applies to implemented `date`, `time` and `datetime2`, not to
+the proposed future temporal families.
 
-| Path | Current owning boundary | Required disposition before enabling mode |
+| Path | Current owning boundary | 51031 disposition |
 | --- | --- | --- |
-| RPC and prepared parameters | `resolveParameter`, `RpcRequestPayload`, type writers | Validate exact class and metadata before serialization; test direct, prepared and typed-null calls |
-| Row / NBC row results | Shared `readValue` via token readers | Thread the option through parser options and test chunked decoding |
-| Output parameters | `ReturnValueTokenReader` also calls `readValue` | Same exact decoding as rows; include output-null and precision tests |
-| `sql_variant` results | Variant dispatch in `value-parser.ts` reuses temporal readers | Preserve subtype precision/offset and test the shared route |
+| RPC and prepared parameters | `resolveParameter`, `RpcRequestPayload`, type writers | Supported; exact class/metadata validation before execution, including prepared declarations and typed nulls |
+| Row / NBC row results | Shared `readValue` via token readers | Supported; byte-at-a-time token tests exercise the shared route |
+| Output parameters | `ReturnValueTokenReader` also calls `readValue` | Supported; live procedure outputs, nulls and scale-7 precision tested |
+| `sql_variant` results | Variant dispatch in `value-parser.ts` | Supported for the three implemented subtypes with explicit scale/length/property validation |
 | `sql_variant` parameters | Currently explicitly unimplemented | Remain refused; do not introduce implicit string transport |
-| Bulk load | Column metadata and row transform/type writers | Qualify exact input validation and scale, or refuse temporal columns in this mode before starting the bulk request |
-| TVP | `tvp.ts` validates cells separately, including streamed rows | Qualify option-aware validation or refuse temporal columns before request execution; late streamed-cell validation is not a preflight guarantee |
-| Always Encrypted temporal paths | Separate encryption serialization/metadata | Remain unqualified; audit and explicitly gate unsupported combinations before encryption/request effects |
+| Bulk load | Column registration | Temporal columns refused at `addColumn`, before request execution |
+| TVP | `tvp.ts` resolves the table before iterating rows | Temporal columns refused before execution or consuming streamed rows |
+| Always Encrypted temporal paths | Parameter resolution and result metadata | Refused when temporal encryption is requested/identified; no encryption qualification claimed |
 
-The baseline `resolveParameter` intentionally does not pass connection options
+The legacy `resolveParameter` adapter intentionally does not pass connection options
 to legacy `validate`; TVP cells also call `validate` without options. Merely
 adding an option to a writer cannot implement this contract. Keep the new
-validation at the existing owning boundary (for example a type's existing
-`resolve` hook), and keep bulk/TVP paths explicit. Do not enable all paths by
-accident or add an unrelated lifecycle abstraction.
+validation at the existing owning boundary. 51031 dispatches the three exact
+types at the shared `resolveParameter` boundary without changing that legacy
+adapter; bulk/TVP paths remain explicit. No connection-lifecycle abstraction is
+added. Invalid input is rejected before dispatch and live tests prove subsequent
+connection reuse. Malformed results use the existing parser-error/socket-error
+path, which discards the connection rather than trying to resume a corrupt
+TDS response.
 
 ## Prisma boundary and dependency gates
 
@@ -179,20 +223,20 @@ this slice.
 
 ## Review and next-slice approval
 
-The following decisions are proposed together for human contract approval:
+The requester approved the modern-type implementation with these decisions:
 
-1. `useTemporal`, unchanged defaults, strict class inputs and fixed-offset-only
-   `ZonedDateTime`.
+1. Shared `useNewTypes`, unchanged defaults and strict class inputs.
 2. Explicit pinned polyfill import, no global mutation, and a `Temporal`
    namespace re-export for constructor/type interoperability.
 3. Default scale 7 in the new mode, exact rejection for modern types, and the
    null/undefined distinction.
-4. Native millisecond-aligned legacy coercion versus exact Prisma rejection,
-   including the explicit refusal of finer legacy inputs pending SQL-oracle
-   evidence and separate approval.
-5. The supported/refused path matrix and preflight guarantees.
+4. The supported/refused modern-type path matrix and preflight guarantees.
 
-After approval, AB#51031 implements modern exact transport; AB#51032 builds
+Fixed-offset `ZonedDateTime` and native millisecond-aligned legacy coercion versus
+exact Prisma rejection remain proposals for 51032/51033. The finer legacy-input
+policy still requires SQL-oracle evidence and separate approval.
+
+AB#51031 implements modern exact transport; AB#51032 builds
 offset preservation on it. AB#51033 follows the approved legacy policy and need
 not wait for offsets. AB#51034 qualifies an immutable package and independent
 review. AB#51035 integrates it into Prisma. AB#51036 requires separate upstream
