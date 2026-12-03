@@ -1,0 +1,237 @@
+# S10.1 temporal baseline evidence
+
+Recorded 2026-12-03. Scope: AB#51030, not a native fix or full M12 qualification.
+Read this alongside the [proposed contract](TEMPORAL_CONTRACT.md).
+
+## Source and runtime receipt
+
+| Item | Observed value |
+| --- | --- |
+| Requested destination | `https://github.com/Ananya2/tedious` |
+| Feature branch | `temporal/51030-contract-baseline` |
+| Source base / fetched `origin/master` | `61fb18413ed1a06799ae79a11f0466693ad20e86` |
+| Source package | `tedious@0.0.0-dev`, Node >=22 |
+| Source lock SHA-256 | `07fb9eb6dbfe4a8c05be61245eefab9de12d9b29ad7f5df0b412d89c320f219f` |
+| Client | Windows x64 |
+| Default host timezone | `Asia/Calcutta` (Kolkata) |
+| Default runtime | Node `26.13.0` |
+| Additional runtime | Node `24.22.1`, isolated `npm exec --package=node@24.22.1` installation |
+| Proposed Temporal implementation | `@js-temporal/polyfill@0.5.1`, ISC, published Node >=12 requirement |
+
+No production source, dependency manifest or lockfile changes belong to this
+slice. The user authorized pushing this branch to the named fork, not package
+publication, a new PR, upstream contribution or automatic contract approval.
+
+### Dependency restoration limitation
+
+The initial focused test failed because Mocha was unavailable. `npm ci` then
+failed with proxy HTTP 404 for the locked, release-tooling transitive dependency
+`npm@11.21.3`. A public-registry retry failed with a TLS handshake error; TLS
+verification was not disabled.
+
+Validation instead used an isolated session-directory installation of the
+manifest's runtime/development ranges, excluding release-only `semantic-release`,
+initially exposed through an ignored local `node_modules` junction. The restored
+directory was moved into the repository's ignored `node_modules` before final
+validation, removing the session-directory dependency and the incomplete CI
+install. No dependency manifest or lockfile was changed. This is **not a
+successful locked `npm ci`**, release-toolchain test or exact locked-dependency
+qualification. Relevant resolved tool versions were:
+
+| Tool | Version |
+| --- | --- |
+| Mocha | 12.0.3 |
+| Chai | 4.5.0 |
+| TypeScript | 6.0.3 |
+| ESLint | 9.39.5 |
+| Babel core / register | 7.29.13 |
+| Babel CLI | 7.29.7 |
+
+Repeat qualification with a normal locked install when the package feed is
+available. Do not copy the local junction or session paths into a package.
+
+## Native executable reproductions
+
+The [baseline suite](test/unit/temporal-baseline-test.ts) exercises actual
+parameter resolution, type writers and shared value readers. It does not mock
+SQL Server or claim to execute it.
+
+| Case | Existing result | Intended exact / SQL-compatible result |
+| --- | --- | --- |
+| Scale-7 ISO input, each of `time`, `datetime2`, `datetimeoffset` | 452967890000 time units | 452967891011 units, retaining the final four digits |
+| Scale-7 parser -> writer, each of those types | Same loss to 452967890000 units | Original 452967891011 units |
+| Fractional carrier | Parser sets `nanosecondsDelta = 1011 / 1e7`; writer reads absent `nanosecondDelta` | New path must carry the fraction without this mismatch |
+| Signed offsets +330 and -480 minutes | Collapse to the same `Date` | Distinct original offsets retained |
+| Write supplied +05:30 instant under UTC/Kolkata/Los_Angeles, both `useUTC` modes | Written offsets 0 / 330 / -480 minutes | Supplied +330 minutes in every process |
+| `smalldatetime` 12:34:29.998 | Minute 754 | Minute 754 |
+| `smalldatetime` 12:34:29.999 and 12:34:45 | Minute 754 | Minute 755 |
+| `datetime` tick fixtures | 900 native tick identities preserved | Identity remains required; no false fractional-accuracy claim |
+| `datetime` maximum date, .999 input | Serializes day 2958464, tick 0 (year 10000) | Reject overflow under the proposed new contract |
+
+The final overflow fixture is evidence-only; it does not invent an approved
+error API. The final valid tick remains representable for .997/.998 inputs.
+No live server conversion oracle was used to establish finer legacy fractions.
+
+### Normal green baseline
+
+From the repository root, after installing dependencies:
+
+```powershell
+node .\node_modules\mocha\bin\mocha.js --forbid-only test\unit\temporal-baseline-test.ts
+```
+
+Result: **15 passing** on both Node 24.22.1 and Node 26.13.0. The suite itself
+starts separate UTC, Asia/Kolkata and America/Los_Angeles processes and verifies
+their observations. These are three timezones on one Windows client, not three
+operating systems.
+
+The normal assertions document current defects so the baseline can be merged
+without making normal CI deliberately red. They must be revisited alongside
+the future approved opt-in implementation.
+
+### Deliberately red corrected-value comparisons
+
+```powershell
+$env:TEDIOUS_TEMPORAL_CONTRACT = '1'
+node .\node_modules\mocha\bin\mocha.js --forbid-only test\unit\temporal-baseline-test.ts
+Remove-Item Env:\TEDIOUS_TEMPORAL_CONTRACT
+```
+
+Result: **11 intentional failures, 4 passing, zero skips; exit code 11**.
+The red comparisons express corrected values against the existing lossy
+`Date` path. They are executable defect evidence, not tests of an available
+`useTemporal` option and not approval to change legacy defaults. One timezone's
+host offset happens to equal the original +05:30; the other processes prove
+the defect.
+
+### Affected existing suites
+
+```powershell
+$env:TZ = 'UTC'
+node .\node_modules\mocha\bin\mocha.js --forbid-only test\unit\temporal-baseline-test.ts test\unit\value-parser-test.ts test\unit\data-type.ts --reporter dot
+```
+
+Result: **196 passing** on Node 24.22.1 and Node 26.13.0.
+The native-regression agent also ran the full existing unit suite under UTC:
+**765 passing** on Node 26.13.0; the parent independently repeated that full run
+after all artifacts and final dependency placement were ready.
+
+The existing `SmallDateTime` daylight-saving fixture fails under the default
+Kolkata host timezone: actual day 42172, expected 42171. The same source and
+existing test are unchanged from the base; UTC clears the failure. This is a
+pre-existing timezone-sensitive failure, not a green default-host full suite
+or a fix included here.
+
+### Build and static checks
+
+- Final `npm run lint`: ESLint, including the public proof, and TypeScript passed.
+- `npm run build`: Babel compiled 107 files and declaration generation passed.
+- Proposed polyfill smoke on Node 24.22.1 and Node 26.13.0: exact year-one date,
+  seven-digit `PlainTime`/`PlainDateTime`, fixed +05:30 offset and local fields,
+  and unchanged `globalThis.Temporal` all passed. This used an isolated install,
+  not a production dependency change or the native Temporal global.
+
+The module-scoped loading strategy can be reproduced without adding a Tedious
+dependency (PowerShell; the temporary dependency directory is local-only):
+
+```powershell
+$proofRoot = Join-Path $env:TEMP 'tedious-51030-polyfill'
+npm install --prefix $proofRoot --no-save --package-lock=false --ignore-scripts @js-temporal/polyfill@0.5.1
+$module = Join-Path $proofRoot 'node_modules\@js-temporal\polyfill'
+$proof = 'const a=require("node:assert/strict");const before=globalThis.Temporal;const {Temporal:T}=require(process.argv[1]);a.equal(T.PlainDate.from("0001-01-01").toString(),"0001-01-01");a.equal(T.PlainTime.from("12:34:56.1234567").toString(),"12:34:56.1234567");a.equal(T.PlainDateTime.from("2026-12-03T12:34:56.1234567").toString(),"2026-12-03T12:34:56.1234567");const z=T.ZonedDateTime.from("2026-12-03T12:34:56.1234567+05:30[+05:30]");a.equal(z.offset,"+05:30");a.equal(z.toPlainDateTime().toString(),"2026-12-03T12:34:56.1234567");a.equal(globalThis.Temporal,before);console.log(process.version+" exact polyfill smoke passed");'
+npm exec --yes --package=node@24.22.1 -- node -e $proof $module
+node -e $proof $module
+```
+
+Independent native-test/contract Rubber Duck review found no blocking issues.
+It checked wire layout/counts, day/tick constants, timezone subprocess
+observations and compatibility boundaries. This was read-only inspection, not
+an additional live execution or platform qualification.
+
+## Public Prisma representation proof
+
+The [public-codec fixture](test/temporal-contract/public-codec-proof.js) and its
+[instructions and provenance limits](test/temporal-contract/README.md) are
+standalone proof artifacts, not production codecs or normal Tedious unit-test
+dependencies. They load packages from an explicitly supplied consumer checkout;
+the sibling checkout was not modified.
+
+Run with the consumer's qualified Node 24.22.1 runtime:
+
+```powershell
+node .\test\temporal-contract\public-codec-proof.js '..\mssql-prisma'
+```
+
+Final parent execution: **PASS, 9 valid / 25 invalid vectors**, Windows x64,
+Node 24.22.1. The fixture intentionally rejects other runtimes (the parent also
+confirmed that Node 26.13.0 is refused), missing consumer roots and mismatched
+pins; those refusals are not claims of Node-26 incompatibility in Prisma or
+Tedious.
+
+| Consumer dependency | Installed and declarative version |
+| --- | --- |
+| `@prisma/orm-framework` | 8.0.0-rc.25 |
+| `@prisma/orm-family-sql` | 8.0.0-rc.25 |
+| `@prisma/orm-toolchain` | 8.0.0-rc.25 |
+| `@prisma/cli-engine` | 0.10.4 |
+| `tedious` | 20.3.8 |
+
+The recorded ORM reference is
+`e023771490d318a8586017871db80d4cc9f618d5`. CLI 8.0.0-rc.35 is verified only
+against historical consumer evidence, not a fresh root CLI installation.
+Package signatures and exact pinned upstream-source/PostgreSQL conformance
+were not freshly established. Existing S08/G0 receipts remain bounded; this
+proof does not upgrade their approval or qualification status.
+
+Public exports exercised include `sqlDataType`, `CodecDescriptorImpl`,
+`CodecImpl`, `materializeCodec`, `readContractValue`,
+`SqlContractSerializerBase`, `SqlNamespaceBase`, `StorageColumn`,
+`validateSqlContractFully`, `canonicalizeContract` and `computeStorageHash`.
+The fixture uses exported package subpaths, not copied framework internals.
+
+The shared public `dateTimeStoredText` helper is contrasted directly: its
+rc.25 declaration permits `maxFractionDigits` 3 or 6; configured for six-digit
+instants, it normalizes offset text to UTC `Z` and refuses seven digits with
+`CONTRACT.CAST_REFUSED`. A target-owned codec instead preserves seven digits
+and distinct numeric offsets through conversion, serialization, hydration,
+canonicalization and storage hashing.
+
+Invalid calendar, range, precision, offset and null cases are rejected by
+**the fixture's own validator**. This demonstrates that public contracts allow
+the proposed representation; it is not independent validation by SQL Server,
+a complete production canonical policy, equality/ordering qualification,
+adapter binding, installed-consumer execution or driver transport. No concrete
+missing public extension point was found for this bounded text-codec proof.
+
+## Evidence boundaries and approval gate
+
+| Capability / platform | Status | Evidence or gap |
+| --- | --- | --- |
+| Reproduce the four requested defect families | verified | Executable native baseline and intentional red comparisons |
+| Native modern / legacy fixes | not started | This slice changes no production code |
+| Proposed Node-24 Temporal loading | verified, smoke only | Explicit polyfill import; no driver integration |
+| Public Prisma seven-digit/offset representation | verified, bounded proof | 9 valid / 25 invalid vectors through public contracts on Node 24 |
+| Current CLI and exact upstream/G0/S08 conformance | blocked for integration | Historical CLI evidence only; no new signature/source or prerequisite qualification |
+| Live SQL Server 2022 / 2025 | not started | No live SQL executed in this slice |
+| Windows client synthetic evidence | verified | Node 24/26 commands above |
+| Linux / macOS client evidence | not started | No runs performed |
+| Locked dependency / release qualification | blocked | Package-feed 404 and direct-registry TLS failure |
+| Human approval of proposed native contract | pending | Required before AB#51031/51032/51033 behavior changes |
+
+Final independent Rubber Duck review found **no blocking issues or
+high-confidence defects** across the native baseline, proposed contract and
+public proof. The reviewer independently executed the Node-24 public proof
+(9 valid / 25 invalid vectors), checked public-only imports, wire/range math,
+fail-loud guards, provenance limitations and publication-sensitive content.
+Stale review-status wording was corrected. No row above establishes full M12
+completion, and this review is not human approval of the proposed contract.
+
+## Fork CI scope
+
+The four Azure SQL authentication jobs in Node CI are intentionally skipped on
+`Ananya2/tedious`, as approved by the requester. They are not fixed or qualified.
+Their existing execution conditions are preserved for other repositories,
+including upstream `tediousjs/tedious`. Local SQL Server Windows/Linux jobs,
+their Node-version matrices, lint and unit/integration steps remain enabled.
+Disabling the separate Azure provisioning/cleanup workflows alone does not
+disable these four authentication jobs.

@@ -95,6 +95,9 @@ validation in this mode. See the
 ## Documentation
 More documentation and code samples are available at [tediousjs.github.io/tedious/](https://tediousjs.github.io/tedious/)
 
+The [proposed exact temporal contract](TEMPORAL_CONTRACT.md) records the
+regression baseline and approval gates; it does not describe an implemented API.
+
 <a name="name"></a>
 ## Name
 _Tedious_ is simply derived from a fast, slightly garbled, pronunciation of the letters T, D and S.
