@@ -225,3 +225,13 @@ public proof. The reviewer independently executed the Node-24 public proof
 fail-loud guards, provenance limitations and publication-sensitive content.
 Stale review-status wording was corrected. No row above establishes full M12
 completion, and this review is not human approval of the proposed contract.
+
+## Fork CI scope
+
+The four Azure SQL authentication jobs in Node CI are intentionally skipped on
+`Ananya2/tedious`, as approved by the requester. They are not fixed or qualified.
+Their existing execution conditions are preserved for other repositories,
+including upstream `tediousjs/tedious`. Local SQL Server Windows/Linux jobs,
+their Node-version matrices, lint and unit/integration steps remain enabled.
+Disabling the separate Azure provisioning/cleanup workflows alone does not
+disable these four authentication jobs.
