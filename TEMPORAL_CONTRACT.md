@@ -1,12 +1,13 @@
 # Temporal transport contract and regression baseline
 
-Status: **AB#51031 implements the approved exact `date`, `time` and `datetime2`
-slice in this fork**. The requester approved implementation on 2026-12-04 with
+Status: **AB#51031 implements exact `date`, `time` and `datetime2`;
+AB#51032 adds exact, offset-preserving `datetimeoffset` in this fork**.
+The requester approved implementation on 2026-12-04 with
 one shared `useNewTypes` switch, replacing the proposed temporal-only option.
-AB#51033 adds native legacy conversion on a separate development branch from
-merged AB#51031; it does not depend on the AB#51032 offset PR. The proposed
+AB#51033 adds native legacy conversion and incorporates merged AB#51032.
+The proposed
 millisecond-aligned legacy input limit below still needs explicit approval
-before publication. Offset conversion remains proposed on this branch.
+before merge/release.
 The existing flag-off `Date` API and defaults are unchanged. Package publication,
 upstream integration and complete MVP/platform qualification are not implied.
 
@@ -18,6 +19,8 @@ upstream integration and complete MVP/platform qualification are not implied.
 - Baseline branch: `temporal/51030-contract-baseline` (merged).
 - Implementation branch: `temporal/51031-exact-transport`, based on
   `c608c2dcd37c1cc2a9ed46f2af2acd4d840ff2d5`.
+- Offset branch: `temporal/51032-exact-datetimeoffset`, stacked on
+  `a8abc84b4be38aeeacee4be78efc1651834bc5ed` (PR #2).
 - Fork base: `61fb18413ed1a06799ae79a11f0466693ad20e86`, matching
   `origin/master` when work began. The package identifies itself as
   `tedious@0.0.0-dev`; it is not the Prisma consumer's released `20.3.8`.
@@ -37,7 +40,7 @@ unverified integration requirements.
 
 Use one connection option, `options.useNewTypes: boolean`, default `false`.
 This is the shared opt-in for new datatype representations, not a per-family
-flag. It implements the three modern types and two legacy types below; decimal
+flag. It implements the four modern types and two legacy types below; decimal
 and other migrations remain separate. It does not duplicate or alias upstream
 PR 1839's proposed read-only `decimalAsString` option. Omitted/false keeps today's
 accepted inputs, `Date` outputs, `useUTC` interpretation and sidecar behavior.
@@ -50,13 +53,11 @@ With the option enabled:
 | `date` | `Temporal.PlainDate` | Calendar day; years 0001..9999 |
 | `time(p)` | `Temporal.PlainTime` | Time of day, exact to declared `p` |
 | `datetime2(p)` | `Temporal.PlainDateTime` | Local calendar fields, exact to `p` |
-| `datetimeoffset(p)` (planned, 51032) | Fixed-offset `Temporal.ZonedDateTime` | Instant and the supplied whole-minute offset |
+| `datetimeoffset(p)` | Fixed-offset `Temporal.ZonedDateTime` | Instant and the supplied whole-minute offset |
 | `datetime` (51033 development contract) | Millisecond-aligned `Temporal.PlainDateTime` input; SQL storage-value millisecond labels on output | Native 1/300-second tick identity, not exact rational ticks as nanoseconds |
 | `smalldatetime` (51033 development contract) | Millisecond-aligned `Temporal.PlainDateTime` input; whole-minute output | Native SQL-compatible minute rounding |
 
-`datetimeoffset` conversion is explicitly refused on this branch until its
-slice is incorporated, rather than silently returning a `Date`. Internal
-`DateTimeN` is supported only as nullable result metadata (length 4 or 8), not
+Internal `DateTimeN` is supported only as nullable result metadata (length 4 or 8), not
 as a parameter type. Unrelated existing datatypes retain their behavior.
 
 Use `@js-temporal/polyfill@0.5.1` as the explicit module-scoped
@@ -67,7 +68,7 @@ mutate `globalThis`, silently fall back to `Date`, or require Node 26.
 Tedious re-exports its `Temporal` namespace so callers can construct
 the exact supported classes without depending on package deduplication or an
 ambient native implementation. The dependency, export and declarations are now
-implemented for 51031. The external package retains its ISC license; no library
+implemented for 51031 and reused unchanged by 51032. The external package retains its ISC license; no library
 internals are copied into Tedious.
 
 Enable the mode on a connection, then construct values with the exported
@@ -99,7 +100,7 @@ map as well (for example, `{ outputValue: null }`).
 
 Accept instances of the selected implementation with the exact class for the
 SQL type. Reject strings, `Date`, plain objects, named-zone `ZonedDateTime`
-values and wrong Temporal classes in the new mode; avoid implicit parsing or
+values (except the fixed `UTC` identifier) and wrong Temporal classes in the new mode; avoid implicit parsing or
 coercion. Application strings belong at the explicit Prisma codec boundary.
 Acceptance of other Temporal implementations is not promised by this proposal
 and must not be added through structural duck typing without a concrete need.
@@ -108,9 +109,23 @@ and must not be added through structural duck typing without a concrete need.
 rules enter calendar arithmetic, validation or serialization. SQL uses the ISO
 calendar: non-ISO Temporal calendar annotations preserve their underlying ISO
 day and are returned in the ISO calendar, not as stored calendar annotations.
-Fixed-offset
-zones are required for `datetimeoffset`; preserve the numeric offset, not the
+Fixed-offset zones are required for `datetimeoffset`; preserve the numeric offset, not the
 original spelling (`Z` and `+00:00` mean the same stored offset).
+Construct offset inputs with, for example,
+`Temporal.PlainDateTime.from('2024-01-01T00:15:00.1234567').toZonedDateTime('+05:30')`.
+`UTC` is accepted as fixed zero; all offset results use a numeric fixed zone
+such as `+05:30` or `+00:00`. IANA zones such as `Asia/Kolkata` are rejected
+even when their current offset would fit: their rules are not stored by SQL.
+
+The datetimeoffset TDS payload contains UTC day/time fields followed by signed
+offset minutes. The exact writer derives those UTC fields from the supplied
+instant, not the host timezone, and writes the supplied offset. Decoding applies
+that offset to the UTC fields, preserving both instant and local calendar fields.
+Tedious does not route the exact value through a `Date` or temporal text payload.
+The pinned Temporal polyfill internally uses `Date` for calendar arithmetic while
+retaining microseconds and nanoseconds separately; this is not a millisecond-only
+transport intermediary. Formatting a numeric `+HH:mm` zone identifier for the
+Temporal constructor is not string transport.
 
 ## Precision, ranges and validation
 
@@ -118,7 +133,7 @@ original spelling (`Z` and `+00:00` mean the same stored offset).
   `datetimeoffset`. It must be an integer from 0 through 7. New-mode
   default for the implemented types: 7, including typed nulls; an explicit 0 remains 0. Precision metadata
   is separate from the Temporal value, which does not retain declared scale.
-- For these three exact types, nanoseconds must be divisible by
+- For the three fractional exact types (`time`, `datetime2`, `datetimeoffset`), nanoseconds must be divisible by
   `10 ** (9 - scale)`. Reject excess precision rather than truncating, rounding,
   carrying into another day or inferring scale from a string.
 - Valid `date`/`datetime2` local dates are 0001-01-01 through 9999-12-31.
@@ -166,7 +181,7 @@ include 12:00:45, and verify midnight carry and overflow at
 finer than the documented millisecond boundary must be established against
 SQL Server before accepting them. The implementation uses the proposed initial
 legacy input contract: reject nonzero microsecond or nanosecond fields for both
-legacy types. Explicit approval of this input limit remains a publication gate;
+legacy types. Explicit approval of this input limit remains a merge/release gate;
 no approval was inferred when the requester was unavailable. No finer input is
 silently truncated, and there is no speculative nanosecond rounding rule.
 
@@ -198,16 +213,16 @@ fixing native Tedious conversion. Neither legacy fix may change the default
 
 ## Transport-path audit and implementation gates
 
-The status below applies to `date`, `time`, `datetime2`, `datetime` and
+The status below applies to `date`, `time`, `datetime2`, `datetimeoffset`, `datetime` and
 `smalldatetime` on this branch, subject to the legacy input-contract approval
 gate above.
 
-| Path | Current owning boundary | 51031/51033 disposition |
+| Path | Current owning boundary | 51031/51032/51033 disposition |
 | --- | --- | --- |
 | RPC and prepared parameters | `resolveParameter`, `RpcRequestPayload`, type writers | Supported; exact class/metadata validation before execution, including prepared declarations and typed nulls |
 | Row / NBC row results | Shared `readValue` via token readers | Supported; byte-at-a-time token tests exercise the shared route |
 | Output parameters | `ReturnValueTokenReader` also calls `readValue` | Supported; live procedure outputs, nulls and scale-7 precision tested |
-| `sql_variant` results | Variant dispatch in `value-parser.ts` | Supported for the five implemented subtypes with explicit scale/length/property validation |
+| `sql_variant` results | Variant dispatch in `value-parser.ts` | Supported for the six implemented subtypes with explicit scale/length/property validation |
 | `sql_variant` parameters | Currently explicitly unimplemented | Remain refused; do not introduce implicit string transport |
 | Bulk load | Column registration | Temporal columns refused at `addColumn`, before request execution |
 | TVP | `tvp.ts` resolves the table before iterating rows | Temporal columns refused before execution or consuming streamed rows |
@@ -216,7 +231,7 @@ gate above.
 The legacy `resolveParameter` adapter intentionally does not pass connection options
 to legacy `validate`; TVP cells also call `validate` without options. Merely
 adding an option to a writer cannot implement this contract. Keep the new
-validation at the existing owning boundary. 51031 dispatches the three exact
+validation at the existing owning boundary. 51031/51032 dispatch the four exact
 types at the shared `resolveParameter` boundary without changing that legacy
 adapter; bulk/TVP paths remain explicit. No connection-lifecycle abstraction is
 added. Invalid input is rejected before dispatch and live tests prove subsequent
@@ -262,10 +277,10 @@ The requester approved the modern-type implementation with these decisions:
    null/undefined distinction.
 4. The supported/refused modern-type path matrix and preflight guarantees.
 
-Fixed-offset `ZonedDateTime` remains separate 51032 work on this branch.
+The requester also approved fixed-offset `ZonedDateTime` implementation in 51032.
 51033 implements the proposed millisecond-aligned native legacy conversion,
 not Prisma's exact-value rejection. The millisecond-aligned input limit remains
-subject to explicit requester approval before publication. Finer inputs remain
+subject to explicit requester approval before merge/release. Finer inputs remain
 unsupported; accepting them would require a separately evidenced and approved
 conversion contract.
 

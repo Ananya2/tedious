@@ -377,9 +377,10 @@ independent test execution; the executed validation is recorded above.
 
 ## S10.4 / AB#51033: native legacy conversion
 
-The local `temporal/51033-legacy-correctness` branch starts at merged 51031
-commit `4bcba31c93309a1c1273b86d30a00414476794ac`. It is independent of the
-unmerged datetimeoffset PR. No offset implementation is included.
+The initial `temporal/51033-legacy-correctness` qualification started at merged
+51031 commit `4bcba31c93309a1c1273b86d30a00414476794ac`, independently of the
+then-unmerged datetimeoffset PR. That qualification did not include offset
+implementation. See the PR #4 integration receipt below for the combined branch.
 
 ### Contract and SQL conversion oracles
 
@@ -390,7 +391,7 @@ storage tick, with canonical `.000/.003/.007` millisecond labels, and rounds
 rejected before dispatch. Flag-off behavior is unchanged.
 
 The proposed **millisecond-aligned input limit remains subject to explicit
-requester approval before publication**. The requester was unavailable at that
+requester approval before merge/release**. The requester was unavailable at that
 gate. The local implementation rejects nonzero microsecond/nanosecond fields;
 it does not silently truncate them or assert arbitrary nanosecond fidelity.
 Prisma's separate exact-value rejection policy is not implemented here.
@@ -461,3 +462,193 @@ container or Windows SQL service was modified. Credentials stayed process-local.
 This proves Windows clients against Linux SQL hosts, **not Linux/macOS client
 parity**. Full locked-install/package qualification and Prisma integration remain
 separate work items with the previously documented dependency limitations.
+
+## S10.3 exact datetimeoffset implementation, 2026-12-04
+
+Scope: AB#51032, approved for implementation and a separate branch/PR.
+Branch `temporal/51032-exact-datetimeoffset` builds on PR #2's exact temporal
+foundation at `a8abc84b4be38aeeacee4be78efc1651834bc5ed`. PR #2 was still open
+when this slice began; the offset PR is stacked against its branch rather than
+mixing the two work items. There is no new flag, dependency or lockfile change.
+
+### Native contract and independent fixtures
+
+- The existing `useNewTypes` opt-in now includes fixed-offset exported
+  `Temporal.ZonedDateTime` inputs/results for `datetimeoffset(0..7)`.
+  `UTC` is accepted as fixed zero; results use numeric zones such as `+00:00`.
+  IANA named zones are rejected, even when their current offset would fit.
+- The TDS value is UTC time units, UTC day count, then signed offset minutes.
+  The writer preserves the supplied offset rather than consulting the host.
+  The decoder reconstructs the fixed-offset value without an intermediate
+  `Date`, text transport or SQL cast workaround.
+- Whole-minute offsets must be within -840..840. Local and UTC ISO years must
+  both be 1..9999. Exact scale, typed-null, explicit-zero and rejection rules
+  from S10.2 apply unchanged. Non-ISO annotations preserve the underlying ISO
+  day; the fractional value and numeric offset are never normalized away.
+- Ordinary/prepared inputs, row/NBC results, procedure/prepared outputs and
+  variant results share this path. Existing bulk/TVP/encryption guards remain;
+  legacy `datetime`/`smalldatetime` and decimal are not implemented by this slice.
+  Flag-off writer/parser logic remains unchanged.
+
+Python `datetime`/`timedelta` plus integer arithmetic independently calculated
+the following scale-7 wire fixtures (including the length prefix):
+
+| Local value | Offset | Wire hex |
+| --- | --- | --- |
+| 2024-01-01T00:15:00.1234567 | +05:30 | `0a877435299d44460b4a01` |
+| 2024-12-31T23:45:00.1234567 | -07:00 | `0a8794009438b3470b5cfe` |
+| 2024-01-01T00:15:00.1234567 | +14:00 | `0a870030ea5544460b4803` |
+| 2024-12-31T23:45:00.1234567 | -14:00 | `0a876c5f4073b3470bb8fc` |
+
+These fixtures assert UTC day crossings in both directions, signed offsets,
+decoder values and byte-identical read/write behavior, not just text equality.
+
+### Executed validation
+
+Windows x64 clients on Node 22.23.5, 24.22.1 and 26.13.0:
+
+- Final full UTC unit suite: **810 passing per runtime**, no pending tests.
+- Final focused temporal/configuration/parameter suite: **70 passing per
+  runtime**. The S10.2 commands above select these same suites.
+- Separate UTC, Asia/Kolkata and America/Los_Angeles processes verify every
+  datetimeoffset scale 0..7, both `useUTC` settings, zero/positive/negative and
+  extreme offsets, instant/offset identity and byte-identical re-encoding.
+- Compiled public-entry checks on all nine runtime/timezone combinations verify
+  the exported namespace is the pinned polyfill and native/global Temporal is
+  unchanged. `npm run lint` (including TypeScript) and `npm run build` passed;
+  Babel compiled 107 files and public declaration generation passed.
+- Malformed native lengths, scales, offsets, 24-hour time units, out-of-range
+  UTC day counts and reconstructed local-year overflow all throw explicitly.
+  Byte-at-a-time row/NBC/output token decoding includes nonzero offsets.
+
+The final cumulative S10.2/S10.3 live suite passed **33 cases per combination,
+198 executions total**, with zero skips:
+
+| SQL Server | Exact version | Server OS | Windows client runtimes | Result |
+| --- | --- | --- | --- | --- |
+| 2022 CU27-GDR | 16.0.4305.5 | Ubuntu 22.04.5 | Node 22.23.5 / 24.22.1 / 26.13.0 | 33 passing each |
+| 2025 CU10 | 17.0.5035.5 | Ubuntu 24.04.5 | Node 22.23.5 / 24.22.1 / 26.13.0 | 33 passing each |
+
+The two pinned image identities and local execution commands are the same as
+S10.2. Only task-owned containers were created, authenticated and removed;
+ephemeral credentials were process-local. Existing services/containers were
+not modified.
+
+Offset storage tests bind native values into typed `datetimeoffset(p)` table
+columns at every scale. Independent server `DATEPART` checks assert offset
+minutes, nanoseconds and all local date/time fields. Cases include zero,
++05:30, -07:00, +/-14:00, +05:45, UTC/local day/year crossings and valid local/UTC
+range edges. A server equality check proves equal instants can retain distinct
+stored offsets. Expanded prepared/variant/procedure tests include typed nulls,
+one exactly-counted prepared output and six exactly-counted procedure outputs.
+Invalid inputs fail before dispatch and subsequent queries reuse the connection.
+
+Earlier exploratory runs exposed two test/environment issues, not silent
+successes: the prepared-output test initially listened during preparation and
+saw the internal handle output; its execution-output listener now starts after
+`prepared`. Instrumented child startup and one SQL login also hit existing
+bounded deadlines under host load. Native timezone fixtures now import their
+datatype/parser owners instead of the unrelated connection/auth stack, while
+the nine compiled public-entry checks retain API/global coverage. Serial final
+unit/live reruns passed without increasing runtime connection deadlines or
+changing pre-existing baseline tests.
+
+### Review and remaining boundaries
+
+Independent Rubber Duck inspection of the production diff and follow-up
+inspection of unit/live tests and contract documentation found no blocking or
+high-confidence correctness defects. The reviewer did not execute tests.
+
+| Capability / platform | Status | Evidence or gap |
+| --- | --- | --- |
+| Exact datetimeoffset reads/writes, scales 0..7 and offset preservation | verified | Independent wire fixtures and live server storage assertions |
+| Local/UTC ranges, precision and offset rejection | verified | Focused units, malformed native values and live preflight/reuse cases |
+| Windows Node 22 / 24 / 26; Linux SQL Server 2022 / 2025 hosts | verified | Full/focused units and six live combinations above |
+| UTC / Kolkata / Los Angeles client processes | verified | All-scale byte identity and nine compiled public-entry checks |
+| Malformed-response connection discard | implemented | Existing parser-error/socket-error path; no new per-type live corruption injection |
+| Linux / macOS clients | not started | No client execution performed |
+| Full locked install / immutable package qualification | blocked | S10.2 package-feed/TLS limitation remains; separate 51034 |
+| Legacy temporal types / Prisma integration / upstream contribution | not started | Separate 51033 / 51035 / 51036 work |
+
+### PR #3 retained edge-case regressions, 2026-12-04
+
+The review's supplemental checks are now represented by focused regressions in
+the existing unit and live suites; no production implementation, dependency or
+lockfile changed.
+
+- Independent BigInt wire expectations cover seven numeric offsets
+  (-14:00, -05:45, -00:01, +00:00, +00:01, +05:45, +14:00), all eight scales,
+  the intersected local/UTC range boundaries and their neighboring units, and
+  the units immediately before/after UTC midnight. The 336 valid fixtures
+  exercise both `useUTC` settings, native/variant decoding and exact re-encoding;
+  112 out-of-range values are rejected during parameter resolution.
+- Byte-fragmented ROW/NBCROW fixtures include two distinct signed offsets,
+  an intervening null and an adjacent integer sentinel at every scale.
+  Non-temporal integer and null `sql_variant` compatibility is also retained.
+- A conversion guard exercises parameter resolution, the RPC payload and
+  decoding while legacy validation, `Date.parse` and Temporal
+  `toString`/`toJSON`/`valueOf` throw. It preserves input object identity and
+  rejects coercible objects without invoking their conversion methods. It does
+  not ban the polyfill's internal, lossless calendar use of `Date`.
+- New live cases read server-created `DATETIMEOFFSETFROMPARTS` values and variants
+  independently of the writer, including the smallest fraction, final fraction
+  before midnight and signed sub-hour offsets at scales 0..7. Procedure and
+  prepared outputs retain the offset and scale, deliver each output exactly
+  once and preserve typed nulls; prepared listeners start after preparation.
+  Existing bound-storage assertions also include -05:45 and +/-00:01.
+
+Executed on a Windows x64 Node 26.13.0 client: **814 full UTC unit tests** and
+**74 focused temporal/configuration/parameter tests** passed. ESLint, TypeScript,
+the 107-file build and declaration generation passed. The retained live suite
+passed **49 tests each** against the same pinned SQL Server 2022
+(16.0.4305.5) and 2025 (17.0.5035.5) Linux images above, with no skips.
+Task-owned disposable containers were removed after execution.
+
+Istanbul coverage from the full unit suite hit all **41/41 instrumented
+statements and 78/78 branch arms starting on changed production lines** in the
+original datetimeoffset PR diff against `a8abc84b`. This is not a claim of 100%
+coverage for the complete parser or repository. Separate in-memory mutations
+discarding the written offset and truncating fractions to milliseconds each
+caused the newly retained tests to fail; source files were not mutated on disk.
+
+This follow-up did not rerun Node 22/24 or Linux/macOS clients. The pre-existing
+locked-install/package-feed blocker and installed-package qualification gap
+remain; the restored non-release validation dependencies described above were
+reused. No cross-platform or immutable-package qualification is added.
+
+## PR #4 integration after the 51032 merge
+
+PR #3 merged as `09094e17` (shortened; see the repository merge history).
+PR #4 then merged that `origin/master` into the legacy branch without rebasing,
+force-pushing or dropping either implementation. The combined branch supports
+all six temporal families; its PR diff remains the 51033 legacy slice.
+The offset implementation and its additional signed-offset, malformed-wire,
+mixed-null, coercion, all-scale variant/output and timezone regressions are
+preserved alongside the legacy tests.
+
+The earlier implementation-time refusal guard is removed because no temporal
+family remains unimplemented for results. `DateTimeN` parameters remain
+explicitly refused; strict value/metadata validation and the TDS, encryption,
+bulk and TVP gates are unchanged. The proposed millisecond-aligned legacy
+input limit still requires explicit approval before merge/release.
+
+Fresh executed qualification of the resolved, combined code:
+
+- ESLint and TypeScript: passed.
+- Babel build (107 source files) and declaration generation: passed.
+- Full units: **825 passing per runtime** on Node 22.23.5, 24.22.1 and 26.13.0.
+- Focused temporal/configuration/parameter units: **85 passing per runtime** on
+  the same three runtimes, including both offset and legacy timezone checks.
+
+| Database | Exact version | Windows clients | Combined 51031/51032/51033 live result |
+| --- | --- | --- | --- |
+| SQL Server 2022 | 16.0.4305.5 | Node 22.23.5 / 24.22.1 / 26.13.0 | 59 passing each, zero skips |
+| SQL Server 2025 | 17.0.5035.5 | Node 22.23.5 / 24.22.1 / 26.13.0 | 59 passing each, zero skips |
+
+These are **354 cumulative live executions** across the six combinations,
+including the 45,000 legacy binary storage comparisons described above.
+The same pinned Linux SQL images were used. Only task-owned containers were
+created, authenticated and removed, with process-local credentials.
+Linux/macOS clients and immutable-package qualification remain unverified.
+This receipt records fresh execution after conflict resolution, not an
+additional independent review of the merge.

@@ -1,7 +1,7 @@
 import Parser, { type ParserOptions } from './token/stream-parser';
 import { type Metadata, readCollation } from './metadata-parser';
 import { TYPE } from './data-type';
-import { assertNewTemporalSupport, dateFromDays, isTemporalType, legacyDateTimeFromUnits, timeFromUnits, timeLength, validateTemporalScale, type NewTemporalType, type LegacyTemporalType } from './data-types/temporal';
+import { dateFromDays, dateTimeOffsetFromUTC, isTemporalType, legacyDateTimeFromUnits, timeFromUnits, timeLength, validateTemporalScale, type NewTemporalType, type LegacyTemporalType } from './data-types/temporal';
 
 import iconv from 'iconv-lite';
 import { bufferToLowerCaseGuid, bufferToUpperCaseGuid } from './guid-parser';
@@ -70,7 +70,6 @@ function readValue(buf: Buffer, offset: number, metadata: Metadata, options: Par
   const type = metadata.type;
 
   if (options.useNewTypes) {
-    assertNewTemporalSupport(type.name);
     if (metadata.cryptoMetadata && (isTemporalType(type.name) || isTemporalType(metadata.cryptoMetadata.baseTypeInfo?.type.name ?? ''))) {
       throw new TypeError('Encrypted temporal results are not supported with useNewTypes.');
     }
@@ -378,6 +377,10 @@ function readValue(buf: Buffer, offset: number, metadata: Metadata, options: Par
       let dataLength;
       ({ offset, value: dataLength } = readUInt8(buf, offset));
 
+      if (options.useNewTypes) {
+        return readNewTemporal(buf, offset, dataLength, 'DateTimeOffset', metadata.scale);
+      }
+
       if (dataLength === 0) {
         return new Result(null, offset);
       }
@@ -489,7 +492,6 @@ function readVariant(buf: Buffer, offset: number, options: ParserOptions, dataLe
   dataLength = dataLength - propBytes - 2;
 
   if (options.useNewTypes) {
-    assertNewTemporalSupport(type.name);
     if (type.name === 'DateTime' || type.name === 'SmallDateTime') {
       if (propBytes !== 0 || dataLength !== (type.name === 'DateTime' ? 8 : 4)) {
         throw new RangeError('Invalid legacy temporal sql_variant metadata.');
@@ -499,7 +501,7 @@ function readVariant(buf: Buffer, offset: number, options: ParserOptions, dataLe
     if (type.name === 'DateTimeN') {
       throw new RangeError('DateTimeN is not a valid sql_variant base type.');
     }
-    if (type.name === 'Date' || type.name === 'Time' || type.name === 'DateTime2') {
+    if (type.name === 'Date' || type.name === 'Time' || type.name === 'DateTime2' || type.name === 'DateTimeOffset') {
       if (propBytes !== (type.name === 'Date' ? 0 : 1) || dataLength <= 0) {
         throw new RangeError('Invalid temporal sql_variant metadata.');
       }
@@ -796,7 +798,7 @@ function readNewLegacyTemporal(buf: Buffer, offset: number, name: LegacyTemporal
 function readNewTemporal(buf: Buffer, offset: number, dataLength: number, name: NewTemporalType, scale?: number): Result<unknown> {
   const resolvedScale = name === 'Date' ? 0 : validateTemporalScale(scale);
   const timeBytes = name === 'Date' ? 0 : timeLength(resolvedScale);
-  const expectedLength = timeBytes + (name === 'Time' ? 0 : 3);
+  const expectedLength = timeBytes + (name === 'Time' ? 0 : 3) + (name === 'DateTimeOffset' ? 2 : 0);
   if (dataLength !== 0 && dataLength !== expectedLength) {
     throw new RangeError(`Invalid ${name} data length ${dataLength}.`);
   }
@@ -812,7 +814,12 @@ function readNewTemporal(buf: Buffer, offset: number, dataLength: number, name: 
   }
 
   const time = timeFromUnits(buf.readUIntLE(offset, timeBytes), resolvedScale);
-  const value = name === 'Time' ? time : dateFromDays(buf.readUIntLE(offset + timeBytes, 3)).toPlainDateTime(time);
+  if (name === 'Time') {
+    return new Result(time, offset + dataLength);
+  }
+  const dateTime = dateFromDays(buf.readUIntLE(offset + timeBytes, 3)).toPlainDateTime(time);
+  const value = name === 'DateTimeOffset' ?
+    dateTimeOffsetFromUTC(dateTime, buf.readInt16LE(offset + timeBytes + 3), resolvedScale) : dateTime;
   return new Result(value, offset + dataLength);
 }
 

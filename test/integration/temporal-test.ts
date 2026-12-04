@@ -26,7 +26,7 @@ interface QueryResult {
   outputs: Record<string, { value: unknown, scale: number | undefined }>;
 }
 
-describe('AB#51031/51033 live Temporal transport (TDS 7.4)', function() {
+describe('AB#51031/51032/51033 live Temporal transport (TDS 7.4)', function() {
   let connection: Connection;
 
   beforeEach(async function() {
@@ -69,6 +69,15 @@ describe('AB#51031/51033 live Temporal transport (TDS 7.4)', function() {
     });
   }
 
+  function assertOffsetValue(actual: unknown, expected: Temporal.ZonedDateTime) {
+    if (!(actual instanceof Temporal.ZonedDateTime)) {
+      assert.fail('Expected a Temporal.ZonedDateTime');
+    }
+    assert.strictEqual(actual.epochNanoseconds, expected.epochNanoseconds);
+    assert.strictEqual(actual.offsetNanoseconds, expected.offsetNanoseconds);
+    assert.strictEqual(actual.timeZoneId, expected.offset);
+  }
+
   it('stores the first day, leap day and last day as native date parameters', async function() {
     for (const text of ['0001-01-01', '2024-02-29', '9999-12-31']) {
       const value = Temporal.PlainDate.from(text);
@@ -106,8 +115,136 @@ describe('AB#51031/51033 live Temporal transport (TDS 7.4)', function() {
     }
   }
 
+  for (let scale = 0; scale <= 7; scale++) {
+    it(`stores datetimeoffset(${scale}) with exact fractions, signed offsets and UTC/local day crossings`, async function() {
+      const fraction = scale ? '.' + '1234567'.slice(0, scale) : '';
+      for (const zone of ['UTC', '+05:30', '-07:00', '+14:00', '-14:00', '+05:45', '-05:45', '-00:01', '+00:01']) {
+        for (const text of ['2024-01-01T00:15:00', '2024-12-31T23:45:00']) {
+          const value = Temporal.PlainDateTime.from(text + fraction).toZonedDateTime(zone);
+          const result = await run(
+            `DECLARE @stored TABLE (v datetimeoffset(${scale})); INSERT @stored VALUES (@p);
+             SELECT v, DATEPART(tz,v), DATEPART(nanosecond,v), DATEPART(year,v), DATEPART(month,v), DATEPART(day,v),
+                    DATEPART(hour,v), DATEPART(minute,v), DATEPART(second,v) FROM @stored;`,
+            (request) => request.addParameter('p', TYPES.DateTimeOffset, value, { scale })
+          );
+          assert.lengthOf(result.rows, 1);
+          assertOffsetValue(result.rows[0][0], value);
+          assert.strictEqual(result.scales[0][0], scale);
+          assert.deepEqual(result.rows[0].slice(1), [
+            value.offsetNanoseconds / 6e10, value.millisecond * 1e6 + value.microsecond * 1e3 + value.nanosecond,
+            value.year, value.month, value.day, value.hour, value.minute, value.second
+          ]);
+        }
+      }
+    });
+
+    it(`reads server-created datetimeoffset(${scale}) values and variants with signed minute offsets`, async function() {
+      for (const [zone, minutes] of [['-05:45', -345], ['-00:01', -1], ['+00:01', 1], ['+05:45', 345]] as const) {
+        for (const [hour, minute, second, baseEpoch, fraction] of [
+          [0, 0, 0, 1709164800000000000n, scale === 0 ? 0 : 1],
+          [23, 59, 59, 1709251199000000000n, 10 ** scale - 1]
+        ] as const) {
+          const epoch = baseEpoch + BigInt(fraction) * (10n ** BigInt(9 - scale)) - BigInt(minutes) * 60000000000n;
+          const expected = new Temporal.ZonedDateTime(epoch, zone);
+          const result = await run(
+            `DECLARE @v datetimeoffset(${scale}) = DATETIMEOFFSETFROMPARTS(
+               2024,2,29,${hour},${minute},${second},${fraction},${Math.trunc(minutes / 60)},${minutes % 60},${scale});
+             DECLARE @variant sql_variant = @v;
+             SELECT @v,@variant,DATEPART(tz,@v),DATEPART(nanosecond,@v),SQL_VARIANT_PROPERTY(@variant,'Scale');`
+          );
+          assert.lengthOf(result.rows, 1);
+          assertOffsetValue(result.rows[0][0], expected);
+          assertOffsetValue(result.rows[0][1], expected);
+          assert.strictEqual(result.scales[0][0], scale);
+          assert.deepEqual(result.rows[0].slice(2), [minutes, fraction * (10 ** (9 - scale)), scale]);
+        }
+      }
+    });
+
+    it(`reads signed datetimeoffset(${scale}) procedure/prepared outputs and typed nulls exactly once`, async function() {
+      const fraction = 10 ** scale - 1;
+      await run(`CREATE PROCEDURE #signed_offset_output
+        @oh int, @om int, @value datetimeoffset(${scale}) OUTPUT, @empty datetimeoffset(${scale}) OUTPUT AS
+        SET @value = DATETIMEOFFSETFROMPARTS(2024,2,29,23,59,59,${fraction},@oh,@om,${scale});
+        SET @empty = NULL;`);
+      for (const [zone, minutes] of [['-05:45', -345], ['-00:01', -1], ['+00:01', 1], ['+05:45', 345]] as const) {
+        const epoch = 1709251199000000000n + BigInt(fraction) * (10n ** BigInt(9 - scale)) - BigInt(minutes) * 60000000000n;
+        const expected = new Temporal.ZonedDateTime(epoch, zone);
+        const procedure = await run('#signed_offset_output', (request) => {
+          request.addParameter('oh', TYPES.Int, Math.trunc(minutes / 60));
+          request.addParameter('om', TYPES.Int, minutes % 60);
+          request.addOutputParameter('value', TYPES.DateTimeOffset, null, { scale });
+          request.addOutputParameter('empty', TYPES.DateTimeOffset, null, { scale });
+        }, true);
+        assert.hasAllKeys(procedure.outputs, ['value', 'empty']);
+        assertOffsetValue(procedure.outputs.value.value, expected);
+        assert.strictEqual(procedure.outputs.value.scale, scale);
+        assert.deepEqual(procedure.outputs.empty, { value: null, scale });
+
+        const outputs = await new Promise<QueryResult['outputs']>((resolve, reject) => {
+          const values: QueryResult['outputs'] = {};
+          const request = new Request(
+            `SET @value = DATETIMEOFFSETFROMPARTS(2024,2,29,23,59,59,${fraction},${Math.trunc(minutes / 60)},${minutes % 60},${scale}); SET @empty = NULL;`,
+            (error) => (error ? reject(error) : resolve(values))
+          );
+          request.addOutputParameter('value', TYPES.DateTimeOffset, undefined, { scale });
+          request.addOutputParameter('empty', TYPES.DateTimeOffset, undefined, { scale });
+          request.once('error', reject);
+          request.once('prepared', () => {
+            request.on('returnValue', (name, value, metadata) => {
+              assert.notProperty(values, name, 'each prepared output must arrive exactly once');
+              values[name] = { value, scale: metadata.scale };
+            });
+            connection.execute(request, { value: null, empty: null });
+          });
+          connection.prepare(request);
+        });
+        assert.hasAllKeys(outputs, ['value', 'empty']);
+        assertOffsetValue(outputs.value.value, expected);
+        assert.strictEqual(outputs.value.scale, scale);
+        assert.deepEqual(outputs.empty, { value: null, scale });
+      }
+    });
+  }
+
+  it('stores datetimeoffset local and UTC range edges without overflow or rounding', async function() {
+    for (const [text, zone] of [
+      ['0001-01-01T00:00:00', 'UTC'],
+      ['0001-01-01T14:00:00', '+14:00'],
+      ['0001-01-01T00:00:00', '-14:00'],
+      ['9999-12-31T23:59:59.9999999', '+14:00'],
+      ['9999-12-31T09:59:59.9999999', '-14:00'],
+      ['9999-12-31T23:59:59.9999999', 'UTC']
+    ]) {
+      const value = Temporal.PlainDateTime.from(text).toZonedDateTime(zone);
+      const result = await run(
+        'DECLARE @stored TABLE (v datetimeoffset(7)); INSERT @stored VALUES (@p); SELECT v, DATEPART(tz,v) FROM @stored;',
+        (request) => request.addParameter('p', TYPES.DateTimeOffset, value)
+      );
+      assert.lengthOf(result.rows, 1);
+      assertOffsetValue(result.rows[0][0], value);
+      assert.strictEqual(result.rows[0][1], value.offsetNanoseconds / 6e10);
+    }
+  });
+
+  it('keeps equal datetimeoffset instants with different offsets distinguishable in SQL storage', async function() {
+    const utc = Temporal.PlainDateTime.from('2024-02-29T00:00:00.1234567').toZonedDateTime('UTC');
+    const east = utc.withTimeZone('+05:30');
+    const result = await run(
+      'DECLARE @stored TABLE (a datetimeoffset(7), b datetimeoffset(7)); INSERT @stored VALUES (@a,@b); SELECT a,b,CASE WHEN a=b THEN 1 ELSE 0 END,DATEPART(tz,a),DATEPART(tz,b) FROM @stored;',
+      (request) => {
+        request.addParameter('a', TYPES.DateTimeOffset, utc);
+        request.addParameter('b', TYPES.DateTimeOffset, east);
+      }
+    );
+    assert.lengthOf(result.rows, 1);
+    assertOffsetValue(result.rows[0][0], utc);
+    assertOffsetValue(result.rows[0][1], east);
+    assert.deepEqual(result.rows[0].slice(2), [1, 0, 330]);
+  });
+
   it('keeps scale seven for typed nulls in the SQL declaration and result metadata', async function() {
-    for (const type of [TYPES.Date, TYPES.Time, TYPES.DateTime2]) {
+    for (const type of [TYPES.Date, TYPES.Time, TYPES.DateTime2, TYPES.DateTimeOffset]) {
       const result = await run('SELECT @p', (request) => request.addParameter('p', type, null));
       assert.deepEqual(result.rows, [[null]]);
       if (type !== TYPES.Date) {
@@ -120,7 +257,8 @@ describe('AB#51031/51033 live Temporal transport (TDS 7.4)', function() {
     for (const [type, value] of [
       [TYPES.Date, Temporal.PlainDate.from('2024-02-29')],
       [TYPES.Time, Temporal.PlainTime.from('12:34:56.7891011')],
-      [TYPES.DateTime2, Temporal.PlainDateTime.from('2024-02-29T12:34:56.7891011')]
+      [TYPES.DateTime2, Temporal.PlainDateTime.from('2024-02-29T12:34:56.7891011')],
+      [TYPES.DateTimeOffset, Temporal.PlainDateTime.from('2024-02-29T12:34:56.7891011').toZonedDateTime('+05:30')]
     ] as const) {
       const result = await run('DECLARE @v sql_variant = @p; SELECT @v;', (request) => request.addParameter('p', type, value, { scale: 7 }));
       assert.lengthOf(result.rows, 1);
@@ -134,8 +272,10 @@ describe('AB#51031/51033 live Temporal transport (TDS 7.4)', function() {
       [TYPES.Date, Temporal.PlainDate.from('0001-01-01')],
       [TYPES.Time, Temporal.PlainTime.from('23:59:59.9999999')],
       [TYPES.DateTime2, Temporal.PlainDateTime.from('9999-12-31T23:59:59.9999999')],
+      [TYPES.DateTimeOffset, Temporal.PlainDateTime.from('2024-02-29T12:34:56.7891011').toZonedDateTime('-07:00')],
       [TYPES.Time, null],
-      [TYPES.DateTime2, null]
+      [TYPES.DateTime2, null],
+      [TYPES.DateTimeOffset, null]
     ] as const) {
       const rows = await new Promise<unknown[]>((resolve, reject) => {
         const values: unknown[] = [];
@@ -151,20 +291,42 @@ describe('AB#51031/51033 live Temporal transport (TDS 7.4)', function() {
     }
   });
 
+  it('executes a prepared datetimeoffset output with an explicit null placeholder', async function() {
+    const outputs = await new Promise<{ name: string, value: unknown }[]>((resolve, reject) => {
+      const values: { name: string, value: unknown }[] = [];
+      const request = new Request('SET @p = DATETIMEOFFSETFROMPARTS(2024,2,29,12,34,56,7891011,5,30,7);', (error) => (error ? reject(error) : resolve(values)));
+      request.addOutputParameter('p', TYPES.DateTimeOffset);
+      request.once('error', reject);
+      request.once('prepared', () => {
+        request.on('returnValue', (name, value) => values.push({ name, value }));
+        connection.execute(request, { p: null });
+      });
+      connection.prepare(request);
+    });
+    assert.lengthOf(outputs, 1);
+    assert.strictEqual(outputs[0].name, 'p');
+    assertOffsetValue(outputs[0].value, Temporal.PlainDateTime.from('2024-02-29T12:34:56.7891011').toZonedDateTime('+05:30'));
+  });
+
   it('reads procedure output values and output nulls with full precision', async function() {
     await run(`CREATE PROCEDURE #temporal_output
-      @d date OUTPUT, @t time(7) OUTPUT, @dt datetime2(7) OUTPUT, @empty time(7) OUTPUT AS
+      @d date OUTPUT, @t time(7) OUTPUT, @dt datetime2(7) OUTPUT, @empty time(7) OUTPUT,
+      @dto datetimeoffset(7) OUTPUT, @dtoNull datetimeoffset(7) OUTPUT AS
       SET @d = DATEFROMPARTS(2024,2,29);
       SET @t = TIMEFROMPARTS(12,34,56,7891011,7);
       SET @dt = DATETIME2FROMPARTS(2024,2,29,12,34,56,7891011,7);
-      SET @empty = NULL;`);
+      SET @empty = NULL;
+      SET @dto = DATETIMEOFFSETFROMPARTS(2024,2,29,12,34,56,7891011,5,30,7);
+      SET @dtoNull = NULL;`);
     const result = await run('#temporal_output', (request) => {
       request.addOutputParameter('d', TYPES.Date, null);
       request.addOutputParameter('t', TYPES.Time, null);
       request.addOutputParameter('dt', TYPES.DateTime2, null);
       request.addOutputParameter('empty', TYPES.Time, null);
+      request.addOutputParameter('dto', TYPES.DateTimeOffset, null);
+      request.addOutputParameter('dtoNull', TYPES.DateTimeOffset, null);
     }, true);
-    assert.hasAllKeys(result.outputs, ['d', 't', 'dt', 'empty']);
+    assert.hasAllKeys(result.outputs, ['d', 't', 'dt', 'empty', 'dto', 'dtoNull']);
     assert.instanceOf(result.outputs.d.value, Temporal.PlainDate);
     assert.instanceOf(result.outputs.t.value, Temporal.PlainTime);
     assert.instanceOf(result.outputs.dt.value, Temporal.PlainDateTime);
@@ -174,6 +336,9 @@ describe('AB#51031/51033 live Temporal transport (TDS 7.4)', function() {
     assert.deepEqual(result.outputs.empty, { value: null, scale: 7 });
     assert.strictEqual(result.outputs.t.scale, 7);
     assert.strictEqual(result.outputs.dt.scale, 7);
+    assertOffsetValue(result.outputs.dto.value, Temporal.PlainDateTime.from('2024-02-29T12:34:56.7891011').toZonedDateTime('+05:30'));
+    assert.strictEqual(result.outputs.dto.scale, 7);
+    assert.deepEqual(result.outputs.dtoNull, { value: null, scale: 7 });
   });
 
   it('rejects invalid parameters before dispatch and leaves the connection reusable', async function() {
@@ -182,7 +347,12 @@ describe('AB#51031/51033 live Temporal transport (TDS 7.4)', function() {
       [TYPES.Date, new Date(), undefined],
       [TYPES.Date, new Temporal.PlainDate(0, 1, 1), undefined],
       [TYPES.Time, Temporal.PlainTime.from('12:34:56.0000001'), 6],
-      [TYPES.DateTime2, null, 8]
+      [TYPES.DateTime2, null, 8],
+      [TYPES.DateTimeOffset, Temporal.PlainDateTime.from('2024-01-01T00:00').toZonedDateTime('Asia/Kolkata'), 7],
+      [TYPES.DateTimeOffset, Temporal.PlainDateTime.from('2024-01-01T00:00').toZonedDateTime('+14:01'), 7],
+      [TYPES.DateTimeOffset, Temporal.PlainDateTime.from('0001-01-01T00:00').toZonedDateTime('+14:00'), 7],
+      [TYPES.DateTimeOffset, Temporal.PlainDateTime.from('9999-12-31T23:59:59').toZonedDateTime('-14:00'), 7],
+      [TYPES.DateTimeOffset, Temporal.PlainDateTime.from('2024-01-01T00:00:00.0000001').toZonedDateTime('+05:30'), 6]
     ];
     for (const [type, value, scale] of cases) {
       let failure: unknown;
