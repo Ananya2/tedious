@@ -66,14 +66,24 @@ function readBit(buf: Buffer, offset: number): Result<boolean> {
   return new Result(!!value, offset);
 }
 
-function readValue(buf: Buffer, offset: number, metadata: Metadata, options: ParserOptions): Result<unknown> {
-  const type = metadata.type;
-
-  if (options.useNewTypes) {
-    if (metadata.cryptoMetadata && (isTemporalType(type.name) || isTemporalType(metadata.cryptoMetadata.baseTypeInfo?.type.name ?? ''))) {
-      throw new TypeError('Encrypted temporal results are not supported with useNewTypes.');
-    }
+function validateValueMetadata(metadata: Metadata, options: ParserOptions): void {
+  if (!options.useNewTypes) {
+    return;
   }
+  const type = metadata.type;
+  if (metadata.cryptoMetadata && (isTemporalType(type.name) || isTemporalType(metadata.cryptoMetadata.baseTypeInfo?.type.name ?? ''))) {
+    throw new TypeError('Encrypted temporal results are not supported with useNewTypes.');
+  }
+  if (type.name === 'Time' || type.name === 'DateTime2' || type.name === 'DateTimeOffset') {
+    validateTemporalScale(metadata.scale);
+  } else if (type.name === 'DateTimeN' && metadata.dataLength !== 4 && metadata.dataLength !== 8) {
+    throw new RangeError('Invalid DateTimeN metadata length.');
+  }
+}
+
+function readValue(buf: Buffer, offset: number, metadata: Metadata, options: ParserOptions): Result<unknown> {
+  validateValueMetadata(metadata, options);
+  const type = metadata.type;
 
   switch (type.name) {
     case 'Null':
@@ -301,9 +311,6 @@ function readValue(buf: Buffer, offset: number, metadata: Metadata, options: Par
     }
 
     case 'DateTimeN': {
-      if (options.useNewTypes && metadata.dataLength !== 4 && metadata.dataLength !== 8) {
-        throw new RangeError('Invalid DateTimeN metadata length.');
-      }
       let dataLength;
       ({ offset, value: dataLength } = readUInt8(buf, offset));
 
@@ -929,4 +936,4 @@ module.exports.readValue = readValue;
 module.exports.isPLPStream = isPLPStream;
 module.exports.PLPReader = PLPReader;
 
-export { readValue, isPLPStream, PLPReader };
+export { readValue, validateValueMetadata, isPLPStream, PLPReader };

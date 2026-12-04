@@ -3054,9 +3054,11 @@ class Connection extends EventEmitter {
         if (!(error instanceof Error)) {
           throw error;
         }
-        request.error = error;
-        request.preparing = true;
-        process.nextTick(() => request.callback(error));
+        process.nextTick(() => {
+          this.debug.log(error.message);
+          // No prepare started; the request may still belong to another execution.
+          request.emit('error', error);
+        });
         return;
       }
     }

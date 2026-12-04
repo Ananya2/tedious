@@ -1,5 +1,5 @@
 import { assert } from 'chai';
-import { Connection, Request, Temporal, TYPES, RequestError } from '../../src/tedious';
+import { Connection, Request, Temporal, TYPES, RequestError, InputError } from '../../src/tedious';
 import { type ConnectionConfiguration } from '../../src/connection';
 import { type DataType } from '../../src/data-type';
 import { type Metadata } from '../../src/metadata-parser';
@@ -19,6 +19,7 @@ const baseConfig: ConnectionConfiguration = portText === undefined ? defaultConf
   authentication: { type: 'default', options: { userName: 'sa', password } },
   options: { port: Number(portText), database: 'master', encrypt: true, trustServerCertificate: true }
 };
+const tdsVersion = process.env.TEDIOUS_TDS_VERSION ?? baseConfig.options?.tdsVersion ?? '7_4';
 
 interface QueryResult {
   rows: unknown[][];
@@ -26,15 +27,16 @@ interface QueryResult {
   outputs: Record<string, { value: unknown, scale: number | undefined }>;
 }
 
-describe('AB#51031/51032/51033 live Temporal transport (TDS 7.4)', function() {
+describe(`AB#51031/51032/51033 live Temporal transport (TDS ${tdsVersion})`, function() {
   let connection: Connection;
 
   beforeEach(async function() {
     connection = new Connection({
       ...baseConfig,
-      options: { ...baseConfig.options, useNewTypes: true, tdsVersion: '7_4' }
+      options: { ...baseConfig.options, useNewTypes: true, tdsVersion }
     });
     await new Promise<void>((resolve, reject) => connection.connect((error) => (error ? reject(error) : resolve())));
+    assert.strictEqual(connection.config.options.tdsVersion, tdsVersion, 'qualify the requested protocol, not an unnoticed negotiation change');
   });
 
   afterEach(async function() {
@@ -76,6 +78,34 @@ describe('AB#51031/51032/51033 live Temporal transport (TDS 7.4)', function() {
     assert.strictEqual(actual.epochNanoseconds, expected.epochNanoseconds);
     assert.strictEqual(actual.offsetNanoseconds, expected.offsetNanoseconds);
     assert.strictEqual(actual.timeZoneId, expected.offset);
+  }
+
+  if (tdsVersion < '7_3_A') {
+    const dateTime = Temporal.PlainDateTime.from('2024-02-29T12:34:56');
+    for (const [type, input] of [
+      [TYPES.Date, dateTime.toPlainDate()], [TYPES.Time, dateTime.toPlainTime()],
+      [TYPES.DateTime2, dateTime], [TYPES.DateTimeOffset, dateTime.toZonedDateTime('+05:30')],
+      [TYPES.DateTime, dateTime], [TYPES.SmallDateTime, dateTime]
+    ] as const) {
+      for (const method of ['execSql', 'prepare', 'callProcedure'] as const) {
+        it(`refuses ${type.name} values and typed nulls through ${method} below TDS 7.3A, preserving connection reuse`, async function() {
+          for (const value of [null, input]) {
+            const error = await new Promise<Error | null | undefined>((resolve) => {
+              const request = new Request('SELECT @p', resolve);
+              request.once('error', resolve);
+              request.addParameter('p', type, value);
+              connection[method](request);
+              assert.isUndefined(request.connection, 'unsupported inputs must not be dispatched');
+            });
+            assert.instanceOf(error, method === 'prepare' ? InputError : RequestError);
+            assert.instanceOf(error?.cause, TypeError);
+            assert.include((error?.cause as Error).message, 'TDS 7.3.A');
+            assert.deepEqual((await run('SELECT 1')).rows, [[1]]);
+          }
+        });
+      }
+    }
+    return;
   }
 
   it('stores the first day, leap day and last day as native date parameters', async function() {
@@ -264,6 +294,24 @@ describe('AB#51031/51032/51033 live Temporal transport (TDS 7.4)', function() {
       assert.lengthOf(result.rows, 1);
       assert.strictEqual(String(result.rows[0][0]), value.toString());
       assert.strictEqual(result.rows[0][0]!.constructor, value.constructor);
+    }
+  });
+
+  it('retrieves sql_variant declared scale separately without changing the exact value API', async function() {
+    const dateTime = Temporal.PlainDateTime.from('2024-02-29T12:34:56.12');
+    for (const [type, value] of [
+      [TYPES.Time, dateTime.toPlainTime()], [TYPES.DateTime2, dateTime],
+      [TYPES.DateTimeOffset, dateTime.toZonedDateTime('+05:30')]
+    ] as const) {
+      const result = await run(`DECLARE @stored TABLE(i int,v sql_variant);
+        INSERT @stored VALUES(2,@p2);
+        INSERT @stored VALUES(7,@p7);
+        SELECT v,SQL_VARIANT_PROPERTY(v,'Scale') FROM @stored ORDER BY i;`, (request) => {
+        request.addParameter('p2', type, value, { scale: 2 });
+        request.addParameter('p7', type, value, { scale: 7 });
+      });
+      assert.deepEqual(result.rows.map(([actual, scale]) => [String(actual), scale]), [[value.toString(), 2], [value.toString(), 7]]);
+      assert.deepEqual(result.scales.map(([scale]) => scale), [undefined, undefined], 'column metadata describes sql_variant, not its per-row subtype');
     }
   });
 

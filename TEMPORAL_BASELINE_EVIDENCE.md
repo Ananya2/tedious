@@ -652,3 +652,54 @@ created, authenticated and removed, with process-local credentials.
 Linux/macOS clients and immutable-package qualification remain unverified.
 This receipt records fresh execution after conflict resolution, not an
 additional independent review of the merge.
+
+## PR #2 follow-up: request ownership, null metadata and protocol qualification
+
+The follow-up starts from merged master
+`f943a20029e7c2193f596c4e8acaa8cdcc0f9439`, which includes PRs #2, #3 and #4.
+It does not replace the historical receipts above.
+
+- Invalid prepare declarations now emit an asynchronous `error` without
+  setting `request.error` or `request.preparing` or invoking its callback.
+  Mock TDS regressions cover successful, subsequently aborted and already
+  aborted active executions, callback/completion counts and subsequent reuse.
+- Shared metadata preflight covers normal rows, NBC bitmap nulls, PLP wrappers,
+  output values and direct value parsing. Invalid temporal scales and
+  DateTimeN metadata fail equally for both null-row encodings. Encrypted
+  temporal results remain refused; datetimeoffset itself is now supported.
+- The live suite honors the selected protocol and asserts the negotiated
+  version. Unsupported 7.1/7.2 runs test rejection rather than quietly using
+  7.4. Unit cases cover all six types, nulls and values, through ordinary SQL,
+  prepare, prepared execution and procedure parameter preflight.
+- The sql_variant result API remains value-only. A new live case distinguishes
+  equal values declared at scales 2 and 7 using `SQL_VARIANT_PROPERTY`, for
+  time, datetime2 and datetimeoffset. Separate inserts prevent SQL's multi-row
+  VALUES type unification from changing the fixture scale before storage.
+  Automatically exposing per-value subtype/scale metadata remains a Prisma
+  contract decision, not an implemented capability.
+
+Executed qualification on 2026-12-04:
+
+- The selected request/null regressions failed before the production fixes;
+  the post-fix targeted run passed all five cases.
+- ESLint, TypeScript, the 107-file Babel build and declaration generation passed.
+- Full units passed **831 per runtime** on Node 22.23.5, 24.22.1 and 26.13.0,
+  including the final encrypted-output regression extension.
+- SQL Server 2022 **16.0.4305.5** and SQL Server 2025 **17.0.5035.5** each
+  passed the full protocol/runtime matrix on the same three Windows clients.
+  For each server/runtime pair, TDS **7.3.A, 7.3.B and 7.4** each passed
+  **60 native transport cases**, and TDS **7.1 and 7.2** each passed
+  **18 rejection/reuse cases**.
+- This is **1,296 cumulative live test executions** over 30 combinations:
+  1,080 supported-protocol executions and 216 old-protocol rejection
+  executions, with zero failures or pending tests. The native legacy storage
+  comparisons are repeated in each supported-protocol run.
+- Independent Rubber Duck static review found no blocking, high or medium
+  defects. Its clarification that variant declared scale cannot be recovered
+  from the returned value alone is explicit in the contract.
+
+Only disposable task-owned localhost SQL containers were started, checked for
+authenticated readiness and removed. Credentials stayed process-local.
+Linux/macOS clients, Azure SQL and immutable installed-package qualification
+are not established by this receipt. No new public variant metadata API,
+package publication or Prisma integration is claimed.

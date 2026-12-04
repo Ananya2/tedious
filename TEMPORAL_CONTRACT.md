@@ -97,6 +97,9 @@ when executing it. Supply explicit `null` for an output parameter's initial
 value or a typed SQL NULL. Omitted execution values are not implicit NULLs.
 For prepared output parameters, pass an explicit null in the `execute` value
 map as well (for example, `{ outputValue: null }`).
+Invalid prepare declarations emit the request's `error` event asynchronously;
+they do not start an execution, change an active execution's state, or complete
+its callback or cancellation ownership.
 
 Accept instances of the selected implementation with the exact class for the
 SQL type. Reject strings, `Date`, plain objects, named-zone `ZonedDateTime`
@@ -154,7 +157,9 @@ Temporal constructor is not string transport.
   use parameter-named `InputError` with the original cause; no parallel error
   hierarchy is introduced.
 - Server values with impossible metadata/ranges must produce explicit decode
-  errors, never clipped values. Existing request error/completion and connection
+  errors, never clipped values. Metadata validation also applies to nulls
+  omitted by an NBC bitmap and to encrypted temporal PLP wrappers.
+  Existing request error/completion and connection
   discard rules still apply. Prove safe reuse or explicit discard in later
   native integration tests; this slice does not redesign connection lifecycle.
 
@@ -222,7 +227,7 @@ gate above.
 | RPC and prepared parameters | `resolveParameter`, `RpcRequestPayload`, type writers | Supported; exact class/metadata validation before execution, including prepared declarations and typed nulls |
 | Row / NBC row results | Shared `readValue` via token readers | Supported; byte-at-a-time token tests exercise the shared route |
 | Output parameters | `ReturnValueTokenReader` also calls `readValue` | Supported; live procedure outputs, nulls and scale-7 precision tested |
-| `sql_variant` results | Variant dispatch in `value-parser.ts` | Supported for the six implemented subtypes with explicit scale/length/property validation |
+| `sql_variant` results | Variant dispatch in `value-parser.ts` | Exact values supported for the six implemented subtypes with explicit scale/length/property validation; per-value subtype/declared-scale metadata is not exposed |
 | `sql_variant` parameters | Currently explicitly unimplemented | Remain refused; do not introduce implicit string transport |
 | Bulk load | Column registration | Temporal columns refused at `addColumn`, before request execution |
 | TVP | `tvp.ts` resolves the table before iterating rows | Temporal columns refused before execution or consuming streamed rows |
@@ -238,6 +243,29 @@ added. Invalid input is rejected before dispatch and live tests prove subsequent
 connection reuse. Malformed results use the existing parser-error/socket-error
 path, which discards the connection rather than trying to resume a corrupt
 TDS response.
+
+The live temporal suite honors `TEDIOUS_TDS_VERSION` (or the configured version,
+defaulting to 7.4) and checks the negotiated version. On 7.3.A, 7.3.B and 7.4 it
+runs native temporal transport cases. On 7.1/7.2 it instead verifies explicit
+parameter rejection and subsequent connection reuse; it does not silently
+substitute 7.4 for an unsupported protocol.
+
+### sql_variant precision scope
+
+A `sql_variant` column's metadata describes the variant container, not the
+subtype of each row. The embedded temporal scale is validated and used to
+decode the exact value, but is not exposed as `column.metadata.scale` or
+retained on the Temporal object. Equal values stored as `time(2)` and `time(7)`
+are therefore indistinguishable as values, without losing fractional data.
+Declared scale cannot be recovered from the returned value alone.
+This is not a promise of declared-precision formatting for variants.
+
+Consumers needing that distinction can explicitly select
+`SQL_VARIANT_PROPERTY(v, 'Scale')` alongside `v`; this retrieves metadata and
+does not convert the temporal transport to text. A Prisma requirement for
+automatically exposed per-value variant subtype/scale metadata remains a
+separate contract decision before claiming that integration capability.
+Do not mutate shared column metadata or infer declared scale from the value.
 
 ## Prisma boundary and dependency gates
 
