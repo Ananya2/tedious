@@ -1,7 +1,10 @@
-# S10.1 temporal baseline evidence
+# Temporal baseline and implementation evidence
 
 Recorded 2026-12-03. Scope: AB#51030, not a native fix or full M12 qualification.
 Read this alongside the [proposed contract](TEMPORAL_CONTRACT.md).
+
+The original S10.1 receipt below is historical. The final S10.2 section records
+the subsequently approved AB#51031 source implementation and validation.
 
 ## Source and runtime receipt
 
@@ -235,3 +238,139 @@ including upstream `tediousjs/tedious`. Local SQL Server Windows/Linux jobs,
 their Node-version matrices, lint and unit/integration steps remain enabled.
 Disabling the separate Azure provisioning/cleanup workflows alone does not
 disable these four authentication jobs.
+
+## S10.2 exact temporal implementation, 2026-12-04
+
+The requester approved implementation with the shared `options.useNewTypes`
+switch, not a temporal-specific switch. Source is the working tree on
+`temporal/51031-exact-transport`, based on merged fork commit
+`c608c2dcd37c1cc2a9ed46f2af2acd4d840ff2d5`. Package identity remains
+`tedious@0.0.0-dev`; no immutable package, release, commit, push or upstream
+contribution is established by this receipt.
+
+### Implemented contract
+
+- `useNewTypes` defaults to false and is validated as a boolean. The new path
+  requires the exported polyfill classes for `date`, `time` and `datetime2`;
+  there is no global Temporal mutation or implicit string/Date conversion.
+- `date` uses integer calendar days; `time` and `datetime2` use integer scaled
+  time units for every precision 0..7. The scale-7 limit, 863999999999 units,
+  is safely representable as a JavaScript integer. No exact fraction passes
+  through the old millisecond carrier or its mismatched sidecar properties.
+- RPC/prepared inputs, row/NBC row results, output parameters and temporal
+  variant results use the new path. Typed nulls retain the default scale 7,
+  including the SQL declaration; explicit scale 0 is preserved.
+- Temporal bulk columns are refused during registration; temporal TVP columns
+  are refused before iterating either array or streamed rows. Encryption
+  requests/metadata identifying temporal values are explicitly refused.
+- Offset and legacy temporal conversions remain unimplemented and refused in
+  the new mode, with no silent Date fallback. Flag-off behavior and unrelated
+  datatypes, including decimal, are unchanged.
+
+### Source validation
+
+Client: Windows x64. Runtime versions: Node 22.23.5, 24.22.1 and 26.13.0.
+The complete UTC unit suite passed **798 tests on each runtime**, with no
+pending tests. The final focused combination of exact temporal tests,
+connection-option tests and parameter-contract tests passed **58 tests on
+each runtime**, including the strengthened actual prepare/execute refusal
+checks and no-global-mutation assertions.
+
+The final regression also reuses each typed-null Request across new-mode and
+flag-off connections, verifying default scales 7 and 0, explicit scale 0, and
+unchanged caller metadata. A supplementary Node 22 run hit the new timezone
+tests' 25-second instrumented-process startup deadline. That bounded deadline
+is now 60 seconds; the final full and focused reruns passed on all three
+runtimes without skips.
+
+```powershell
+$env:TZ = 'UTC'
+node .\node_modules\mocha\bin\mocha.js --forbid-only --reporter dot test\unit test\unit\token test\unit\tracking-buffer
+node .\node_modules\mocha\bin\mocha.js --forbid-only --reporter dot test\unit\temporal-test.ts test\unit\connection-config-validation.ts test\unit\parameter-contract-test.ts
+npm run lint
+npm run build
+```
+
+Final lint/type-check passed. Babel compiled 107 files and declaration generation
+passed. The built CommonJS entry exports the same Temporal namespace as the
+pinned dependency and leaves an existing native Temporal global unchanged.
+The exact tests start separate UTC, Asia/Kolkata and America/Los_Angeles
+processes, check both `useUTC` values, and include DST gaps/overlaps. These are
+Windows-client timezone tests, not Linux/macOS client qualification.
+
+### Live SQL Server evidence
+
+Only task-owned disposable Docker instances were created, one at a time,
+bound to automatically allocated localhost-only ports. Each authenticated
+readiness probe succeeded before tests; each container was removed afterward.
+The existing local SQL Server 2019 service and unrelated containers were not
+modified. Ephemeral SA passwords were process-local and are not retained here.
+
+| Database | Exact version | Server OS | Client runtimes | Result |
+| --- | --- | --- | --- | --- |
+| SQL Server 2022 CU27-GDR | 16.0.4305.5 | Ubuntu 22.04.5 | Node 22.23.5 / 24.22.1 / 26.13.0 on Windows | 22 passing per runtime, zero skips |
+| SQL Server 2025 CU10 | 17.0.5035.5 | Ubuntu 24.04.5 | Node 22.23.5 / 24.22.1 / 26.13.0 on Windows | 22 passing per runtime, zero skips |
+
+Image identities:
+
+- `mcr.microsoft.com/mssql/server@sha256:cf8f0ab2ebe61feec2eed2629061a07d247f791c2a8ddda74a4ac9f06a291718`
+- `mcr.microsoft.com/mssql/server@sha256:245f6b1c8903edae52cb20fa31419cefcde1a49938bb8c3447099011fc871ca3`
+
+The [live suite](test/integration/temporal-test.ts) uses TDS 7.4 explicitly and
+the existing test configuration by default. Local disposable-instance execution:
+
+```powershell
+$env:TEDIOUS_TEMPORAL_SQL_PORT = '<mapped localhost port>'
+$env:TEDIOUS_TEMPORAL_SQL_PASSWORD = '<ephemeral test-only password>'
+node .\node_modules\mocha\bin\mocha.js --forbid-only --timeout 30000 --reporter dot test\integration\temporal-test.ts
+Remove-Item Env:\TEDIOUS_TEMPORAL_SQL_PORT, Env:\TEDIOUS_TEMPORAL_SQL_PASSWORD
+```
+
+These are **132 successful live cases** across six combinations, not mocked
+round-trips. Native bound parameters are inserted into typed table variables
+and selected back; independent server `DATEPART` values check calendar fields
+and stored fractional units. No text-cast transport workaround is used.
+The suite also exercises prepared values/nulls, variant subtypes, four procedure
+outputs (including null), and invalid-input refusal followed by successful
+connection reuse. Byte-fragmented row/NBC/output tokens and malformed wire
+metadata/ranges are separately tested at the native parser boundary.
+
+### Dependency and remaining qualification boundaries
+
+The production manifest pins `@js-temporal/polyfill@0.5.1` (ISC); the lock selects
+`jsbi@4.3.2` (Apache-2.0). Their original package licenses remain with the
+external dependencies.
+
+A normal `npm install` still fails on the unrelated locked release dependency
+`npm@11.21.3` with package-feed HTTP 404. A metadata-only lock update succeeded.
+The missing Temporal dependency was restored in an isolated session directory
+and moved into ignored local `node_modules`. Direct public-registry requests,
+including an attempt using system CAs, still fail TLS; verification was not
+disabled. The two new lock entries were normalized to public npm tarball URLs
+and SHA-512 identities computed by `npm pack` and independently from those
+archives, rather than retaining local feed URLs and SHA-1 metadata.
+
+The final lockfile SHA-256 is
+`A2774E15124F64026403CD8732E23A0E4D4689E5F13903129D56BEC65F4B80CC`.
+
+This is not a successful full locked install or installed-package qualification.
+The old baseline's restored development-dependency limitation still applies.
+
+| Capability / platform | Status | Evidence or gap |
+| --- | --- | --- |
+| Modern date/time/datetime2 exact native source behavior | verified | Focused units and live SQL storage checks above |
+| Node 22 / 24 / 26 Windows clients | verified | Full/focused units and both SQL versions |
+| Linux SQL Server 2022 / 2025 hosts | verified | Version, image and live receipts above |
+| Linux / macOS clients | not started | No client execution performed |
+| Malformed-response connection discard | implemented | Uses existing parser-error/socket-error path; no new lifecycle policy |
+| Offset / legacy temporal native support | not started | Separate 51032/51033 slices |
+| Full locked install / immutable package qualification | blocked | Package-feed/TLS failures; separate 51034 |
+| Prisma integration | not started | Separate 51035 |
+| Independent implementation review | verified | Rubber Duck source inspection and targeted follow-up; no blocking or high-confidence findings |
+
+The independent implementation review identified no blocking or high-confidence
+defects. Its non-blocking observations led to the request-reuse regression and
+declaration-copy fix above, and explicit prepared-output null documentation.
+A targeted independent follow-up confirmed the fix, regression and documentation
+with no high-confidence findings. Both reviews were code inspection, not
+independent test execution; the executed validation is recorded above.

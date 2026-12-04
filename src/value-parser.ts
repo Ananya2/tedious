@@ -1,6 +1,7 @@
 import Parser, { type ParserOptions } from './token/stream-parser';
 import { type Metadata, readCollation } from './metadata-parser';
 import { TYPE } from './data-type';
+import { assertNewTemporalSupport, dateFromDays, isTemporalType, timeFromUnits, timeLength, validateTemporalScale, type NewTemporalType } from './data-types/temporal';
 
 import iconv from 'iconv-lite';
 import { bufferToLowerCaseGuid, bufferToUpperCaseGuid } from './guid-parser';
@@ -67,6 +68,13 @@ function readBit(buf: Buffer, offset: number): Result<boolean> {
 
 function readValue(buf: Buffer, offset: number, metadata: Metadata, options: ParserOptions): Result<unknown> {
   const type = metadata.type;
+
+  if (options.useNewTypes) {
+    assertNewTemporalSupport(type.name);
+    if (metadata.cryptoMetadata && (isTemporalType(type.name) || isTemporalType(metadata.cryptoMetadata.baseTypeInfo?.type.name ?? ''))) {
+      throw new TypeError('Encrypted temporal results are not supported with useNewTypes.');
+    }
+  }
 
   switch (type.name) {
     case 'Null':
@@ -309,6 +317,10 @@ function readValue(buf: Buffer, offset: number, metadata: Metadata, options: Par
       let dataLength;
       ({ offset, value: dataLength } = readUInt8(buf, offset));
 
+      if (options.useNewTypes) {
+        return readNewTemporal(buf, offset, dataLength, 'Time', metadata.scale);
+      }
+
       if (dataLength === 0) {
         return new Result(null, offset);
       }
@@ -320,6 +332,10 @@ function readValue(buf: Buffer, offset: number, metadata: Metadata, options: Par
       let dataLength;
       ({ offset, value: dataLength } = readUInt8(buf, offset));
 
+      if (options.useNewTypes) {
+        return readNewTemporal(buf, offset, dataLength, 'Date');
+      }
+
       if (dataLength === 0) {
         return new Result(null, offset);
       }
@@ -330,6 +346,10 @@ function readValue(buf: Buffer, offset: number, metadata: Metadata, options: Par
     case 'DateTime2': {
       let dataLength;
       ({ offset, value: dataLength } = readUInt8(buf, offset));
+
+      if (options.useNewTypes) {
+        return readNewTemporal(buf, offset, dataLength, 'DateTime2', metadata.scale);
+      }
 
       if (dataLength === 0) {
         return new Result(null, offset);
@@ -451,6 +471,20 @@ function readVariant(buf: Buffer, offset: number, options: ParserOptions, dataLe
   ({ value: propBytes, offset } = readUInt8(buf, offset));
 
   dataLength = dataLength - propBytes - 2;
+
+  if (options.useNewTypes) {
+    assertNewTemporalSupport(type.name);
+    if (type.name === 'Date' || type.name === 'Time' || type.name === 'DateTime2') {
+      if (propBytes !== (type.name === 'Date' ? 0 : 1) || dataLength <= 0) {
+        throw new RangeError('Invalid temporal sql_variant metadata.');
+      }
+      let scale;
+      if (propBytes === 1) {
+        ({ value: scale, offset } = readUInt8(buf, offset));
+      }
+      return readNewTemporal(buf, offset, dataLength, type.name, scale);
+    }
+  }
 
   switch (type.name) {
     case 'UniqueIdentifier':
@@ -722,6 +756,29 @@ function readDateTime(buf: Buffer, offset: number, useUTC: boolean): Result<Date
 
 interface DateWithNanosecondsDelta extends Date {
   nanosecondsDelta: number;
+}
+
+function readNewTemporal(buf: Buffer, offset: number, dataLength: number, name: NewTemporalType, scale?: number): Result<unknown> {
+  const resolvedScale = name === 'Date' ? 0 : validateTemporalScale(scale);
+  const timeBytes = name === 'Date' ? 0 : timeLength(resolvedScale);
+  const expectedLength = timeBytes + (name === 'Time' ? 0 : 3);
+  if (dataLength !== 0 && dataLength !== expectedLength) {
+    throw new RangeError(`Invalid ${name} data length ${dataLength}.`);
+  }
+  if (dataLength === 0) {
+    return new Result(null, offset);
+  }
+  if (buf.length < offset + dataLength) {
+    throw new NotEnoughDataError(offset + dataLength);
+  }
+
+  if (name === 'Date') {
+    return new Result(dateFromDays(buf.readUIntLE(offset, 3)), offset + dataLength);
+  }
+
+  const time = timeFromUnits(buf.readUIntLE(offset, timeBytes), resolvedScale);
+  const value = name === 'Time' ? time : dateFromDays(buf.readUIntLE(offset + timeBytes, 3)).toPlainDateTime(time);
+  return new Result(value, offset + dataLength);
 }
 
 // Reads a `time` value, returned in units of 100 nanoseconds since midnight.

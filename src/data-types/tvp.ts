@@ -4,6 +4,7 @@ import { type Collation } from '../collation';
 import { InputError } from '../errors';
 import WritableTrackingBuffer from '../tracking-buffer/writable-tracking-buffer';
 import { isAsyncIterable } from './plp-stream';
+import { isTemporalType } from './temporal';
 
 const TVP_TYPE_ID = 0xF3;
 
@@ -169,10 +170,13 @@ const TVP: DataType = {
     return validateTable(value);
   },
 
-  resolve(parameter, collation) {
+  resolve(parameter, collation, options) {
     // A TVP's `writeValue` always returns the rest of the write, whether
     // its rows are an array or an async iterable.
     const data: ParameterData<TvpValue | null> = { value: validateTable(parameter.value) };
+    if (options.useNewTypes && data.value?.columns.some((column) => isTemporalType(column.type.name))) {
+      throw new TypeError('Temporal TVP columns are not supported with useNewTypes.');
+    }
     if (collation) {
       data.collation = collation;
     }
