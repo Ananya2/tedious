@@ -374,3 +374,90 @@ declaration-copy fix above, and explicit prepared-output null documentation.
 A targeted independent follow-up confirmed the fix, regression and documentation
 with no high-confidence findings. Both reviews were code inspection, not
 independent test execution; the executed validation is recorded above.
+
+## S10.4 / AB#51033: native legacy conversion
+
+The local `temporal/51033-legacy-correctness` branch starts at merged 51031
+commit `4bcba31c93309a1c1273b86d30a00414476794ac`. It is independent of the
+unmerged datetimeoffset PR. No offset implementation is included.
+
+### Contract and SQL conversion oracles
+
+With `useNewTypes: true`, both legacy types use the exported
+`Temporal.PlainDateTime`. Native integer transport preserves every `datetime`
+storage tick, with canonical `.000/.003/.007` millisecond labels, and rounds
+`smalldatetime` to minutes instead of truncating seconds. Rounded overflow is
+rejected before dispatch. Flag-off behavior is unchanged.
+
+The proposed **millisecond-aligned input limit remains subject to explicit
+requester approval before publication**. The requester was unavailable at that
+gate. The local implementation rejects nonzero microsecond/nanosecond fields;
+it does not silently truncate them or assert arbitrary nanosecond fidelity.
+Prisma's separate exact-value rejection policy is not implemented here.
+
+Authenticated numeric probes on SQL Server 2022 and 2025 established that:
+
+- `DATETIMEFROMPARTS` is the native tick-rounding oracle.
+- Converting that native `datetime` to `smalldatetime` gives the required
+  29.998-down / 29.999-up boundary, rounds 12:00:45 upward, carries through
+  midnight, and rejects upper-bound carry at 2079-06-06.
+- Direct `datetime2` casts differ: their minute boundary is 30 seconds, and a
+  maximum `datetime` cast can saturate instead of overflowing. They are not the
+  native oracle. The contract deliberately validates the rounded stored range.
+- `DATEPART(millisecond)` on native `datetime` can report 996 for the `.997`
+  display label. Verification therefore compares native binary storage values,
+  not truncated fractional components.
+
+The [live suite](test/integration/temporal-test.ts) persistently encodes those
+oracles using numeric SQL constructors and native typed parameters. No
+production `Date`, temporal text, parsing or fractional-sidecar intermediary
+was added. The carry-before-range policy also accepts immediately preceding
+values that round into the valid stored range.
+
+### Executed validation
+
+- ESLint and TypeScript: passed.
+- Full units: **809 passing per runtime** on Node 22.23.5, 24.22.1 and 26.13.0.
+- Focused temporal/configuration/parameter tests: **69 passing per runtime** on
+  the same three runtimes, including separate timezone processes.
+- Babel build (107 source files) and declaration build: passed.
+- Independent post-implementation Rubber Duck review and test/document
+  follow-up: completed with no blocking or high-confidence correctness findings.
+  Stale approval wording and imprecise time-of-day wording were corrected; the
+  existing opt-in TDS 7.3.A minimum is explicitly documented for legacy types.
+  This was independent code inspection, not independent test execution.
+
+| Database | Exact version | Server OS | Windows client runtimes | Cumulative 51031/51033 result |
+| --- | --- | --- | --- | --- |
+| SQL Server 2022 | 16.0.4305.5 | Ubuntu 22.04.5 | Node 22.23.5 / 24.22.1 / 26.13.0 | 32 passing each, zero skips |
+| SQL Server 2025 | 17.0.5035.5 | Ubuntu 24.04.5 | Node 22.23.5 / 24.22.1 / 26.13.0 | 32 passing each, zero skips |
+
+These are **192 cumulative live test executions**, including 60 legacy-specific
+executions. Each runtime/server combination independently checks:
+
+- Every input millisecond in a second against `DATETIMEFROMPARTS`: 1,000 values.
+- Every millisecond across 29..30.999 seconds against native
+  `datetime`-to-`smalldatetime` conversion: 2,000 values.
+- All 300 subsecond ticks, at 00:00:00 / 12:34:56 / 23:59:59 on five dates including
+  the minimum, signed pre-1900 day, epoch, leap day and maximum: 4,500 server
+  read-write comparisons against the server's original binary storage bytes.
+
+That is **45,000 binary storage comparisons** across the six combinations,
+in addition to extrema/carry, typed null, variant, prepared input/output,
+procedure output and named-error/connection-reuse assertions.
+The [native unit suite](test/unit/temporal-test.ts) separately checks fixed and
+nullable encodings, fragmented row/NBC/output tokens, malformed metadata,
+day/time ranges, calendars, strict classes and precision, preflight before
+stream/request effects, compatibility and unsupported-path gates.
+UTC, Asia/Kolkata and America/Los_Angeles run in separate processes with both
+`useUTC` settings, including DST gaps and overlaps. Their legacy wire bytes are
+also checked against fixed fixtures independently calculated with Python's
+Gregorian date arithmetic and little-endian `struct.pack`, so a cancelling
+encode/decode timezone error cannot pass merely by round-tripping.
+
+The two pinned image identities are the same as S10.2 above. Only task-owned
+localhost-bound containers were created, authenticated and removed; no other
+container or Windows SQL service was modified. Credentials stayed process-local.
+This proves Windows clients against Linux SQL hosts, **not Linux/macOS client
+parity**. Full locked-install/package qualification and Prisma integration remain
+separate work items with the previously documented dependency limitations.

@@ -26,7 +26,7 @@ interface QueryResult {
   outputs: Record<string, { value: unknown, scale: number | undefined }>;
 }
 
-describe('AB#51031 live exact temporal transport (TDS 7.4)', function() {
+describe('AB#51031/51033 live Temporal transport (TDS 7.4)', function() {
   let connection: Connection;
 
   beforeEach(async function() {
@@ -199,5 +199,200 @@ describe('AB#51031 live exact temporal transport (TDS 7.4)', function() {
       assert.instanceOf(failure.cause, Error);
       assert.deepEqual((await run('SELECT 1')).rows, [[1]]);
     }
+  });
+
+  describe('AB#51033 legacy native conversion', function() {
+    it('matches the native SQL datetime constructor for every input millisecond', async function() {
+      const inputs = Array.from({ length: 1000 }, (_, ms) => new Temporal.PlainDateTime(2024, 1, 1, 12, 0, 0, ms));
+      const result = await run(`DECLARE @stored TABLE(i int,v datetime);
+        INSERT @stored SELECT i,v FROM (VALUES ${inputs.map((_, i) => `(${i},@p${i})`).join(',')}) inputs(i,v);
+        SELECT COUNT(*), SUM(CASE WHEN CONVERT(binary(8),v)=
+          CONVERT(binary(8),DATETIMEFROMPARTS(2024,1,1,12,0,0,i)) THEN 1 ELSE 0 END) FROM @stored;`,
+                               (request) => inputs.forEach((value, i) => request.addParameter(`p${i}`, TYPES.DateTime, value)));
+      assert.deepEqual(result.rows, [[1000, 1000]]);
+    });
+
+    it('matches native datetime-to-smalldatetime conversion across the entire two-second rounding boundary', async function() {
+      const inputs = Array.from({ length: 2000 }, (_, i) => new Temporal.PlainDateTime(2024, 1, 1, 12, 0, 29 + Math.floor(i / 1000), i % 1000));
+      const result = await run(`DECLARE @stored TABLE(i int,v smalldatetime);
+        INSERT @stored SELECT i,v FROM (VALUES ${inputs.map((_, i) => `(${i},@p${i})`).join(',')}) inputs(i,v);
+        SELECT COUNT(*), SUM(CASE WHEN CONVERT(binary(4),v)=CONVERT(binary(4),
+          CONVERT(smalldatetime,DATETIMEFROMPARTS(2024,1,1,12,0,29+i/1000,i%1000))) THEN 1 ELSE 0 END) FROM @stored;`,
+                               (request) => inputs.forEach((value, i) => request.addParameter(`p${i}`, TYPES.SmallDateTime, value)));
+      assert.deepEqual(result.rows, [[2000, 2000]]);
+    });
+
+    it('preserves all 300 native ticks at three times on five representative dates on a server read-write cycle', async function() {
+      const source = await run(`DECLARE @stored TABLE(v datetime);
+        INSERT @stored SELECT CONVERT(datetime,CONVERT(binary(4),d.d)+CONVERT(binary(4),s.s*300+t.t))
+        FROM (VALUES(-53690),(-1),(0),(45349),(2958463)) d(d)
+        CROSS JOIN (VALUES(0),(45296),(86399)) s(s)
+        CROSS JOIN (VALUES${Array.from({ length: 300 }, (_, tick) => `(${tick})`).join(',')}) t(t);
+        SELECT v,CONVERT(binary(8),v) FROM @stored;`);
+      assert.lengthOf(source.rows, 4500);
+      for (let offset = 0; offset < source.rows.length; offset += 1000) {
+        const chunk = source.rows.slice(offset, offset + 1000);
+        const result = await run(`DECLARE @stored TABLE(v datetime,b binary(8));
+          INSERT @stored VALUES ${chunk.map((_, i) => `(@p${i},@b${i})`).join(',')};
+          SELECT COUNT(*),SUM(CASE WHEN CONVERT(binary(8),v)=b THEN 1 ELSE 0 END) FROM @stored;`,
+                                 (request) => chunk.forEach(([value, bytes], i) => {
+                                   if (!(value instanceof Temporal.PlainDateTime) || !Buffer.isBuffer(bytes)) {
+                                     assert.fail('Expected a native datetime and its independent server storage bytes');
+                                   }
+                                   request.addParameter(`p${i}`, TYPES.DateTime, value);
+                                   request.addParameter(`b${i}`, TYPES.VarBinary, bytes);
+                                 }));
+        assert.deepEqual(result.rows, [[chunk.length, chunk.length]]);
+      }
+    });
+
+    for (const [type, cases] of [
+      [TYPES.DateTime, [
+        ['1752-12-31T23:59:59.999', '1753-01-01T00:00:00'],
+        ['1753-01-01T00:00:00', '1753-01-01T00:00:00'],
+        ['2024-02-29T23:59:59.999', '2024-03-01T00:00:00'],
+        ['9999-12-31T23:59:59.998', '9999-12-31T23:59:59.997']
+      ]],
+      [TYPES.SmallDateTime, [
+        ['1899-12-31T23:59:29.999', '1900-01-01T00:00:00'],
+        ['1900-01-01T00:00:00', '1900-01-01T00:00:00'],
+        ['2024-01-01T12:00:29.998', '2024-01-01T12:00:00'],
+        ['2024-01-01T12:00:29.999', '2024-01-01T12:01:00'],
+        ['2024-01-01T12:00:45', '2024-01-01T12:01:00'],
+        ['2024-02-29T23:59:29.999', '2024-03-01T00:00:00'],
+        ['2079-06-06T23:59:29.998', '2079-06-06T23:59:00']
+      ]]
+    ] as const) {
+      it(`stores ${type.name} extrema, conversion and carry using native bound parameters`, async function() {
+        for (const [input, text] of cases) {
+          const value = Temporal.PlainDateTime.from(text);
+          const parts = [value.year, value.month, value.day, value.hour, value.minute];
+          if (type === TYPES.DateTime) {
+            parts.push(value.second, value.millisecond);
+          }
+          const constructor = `${type === TYPES.DateTime ? 'DATETIMEFROMPARTS' : 'SMALLDATETIMEFROMPARTS'}(${parts.join(',')})`;
+          const bytes = type === TYPES.DateTime ? 8 : 4;
+          const result = await run(`DECLARE @stored TABLE(v ${type === TYPES.DateTime ? 'datetime' : 'smalldatetime'});
+            INSERT @stored VALUES(@p);
+            SELECT v,CASE WHEN CONVERT(binary(${bytes}),v)=CONVERT(binary(${bytes}),${constructor}) THEN 1 ELSE 0 END FROM @stored;`,
+                                   (request) => request.addParameter('p', type, Temporal.PlainDateTime.from(input)));
+          assert.lengthOf(result.rows, 1);
+          assert.instanceOf(result.rows[0][0], Temporal.PlainDateTime);
+          assert.strictEqual(String(result.rows[0][0]), text);
+          assert.strictEqual(result.rows[0][1], 1);
+        }
+      });
+    }
+
+    it('executes prepared legacy parameters and nulls without values at prepare time', async function() {
+      for (const [type, text, expected] of [
+        [TYPES.DateTime, '2024-02-29T23:59:59.999', '2024-03-01T00:00:00'],
+        [TYPES.SmallDateTime, '2024-02-29T12:00:45', '2024-02-29T12:01:00'],
+        [TYPES.DateTime, null, null],
+        [TYPES.SmallDateTime, null, null]
+      ] as const) {
+        const rows = await new Promise<unknown[]>((resolve, reject) => {
+          const values: unknown[] = [];
+          const request = new Request('SELECT @p', (error) => (error ? reject(error) : resolve(values)));
+          request.addParameter('p', type);
+          request.once('error', reject);
+          request.once('prepared', () => connection.execute(request, { p: text === null ? null : Temporal.PlainDateTime.from(text) }));
+          request.on('row', (columns) => values.push(columns[0].value));
+          connection.prepare(request);
+        });
+        assert.lengthOf(rows, 1);
+        assert.strictEqual(rows[0] === null ? null : String(rows[0]), expected);
+      }
+    });
+
+    it('delivers prepared legacy outputs and output nulls exactly once', async function() {
+      for (const type of [TYPES.DateTime, TYPES.SmallDateTime]) {
+        for (const nullValue of [false, true]) {
+          const expression = nullValue ? 'NULL' : type === TYPES.DateTime ? 'DATETIMEFROMPARTS(9999,12,31,23,59,59,997)' : 'SMALLDATETIMEFROMPARTS(2079,6,6,23,59)';
+          const outputs = await new Promise<{ name: string, value: unknown, length: number | undefined }[]>((resolve, reject) => {
+            const values: { name: string, value: unknown, length: number | undefined }[] = [];
+            const request = new Request(`SET @p = ${expression}`, (error) => (error ? reject(error) : resolve(values)));
+            request.addOutputParameter('p', type);
+            request.once('error', reject);
+            request.once('prepared', () => {
+              request.on('returnValue', (name, value, metadata) => values.push({ name, value, length: metadata.dataLength }));
+              connection.execute(request, { p: null });
+            });
+            connection.prepare(request);
+          });
+          assert.lengthOf(outputs, 1);
+          assert.strictEqual(outputs[0].name, 'p');
+          assert.strictEqual(outputs[0].length, type === TYPES.DateTime ? 8 : 4);
+          assert.strictEqual(outputs[0].value === null ? null : String(outputs[0].value),
+                             nullValue ? null : type === TYPES.DateTime ? '9999-12-31T23:59:59.997' : '2079-06-06T23:59:00');
+        }
+      }
+    });
+
+    it('delivers procedure outputs and nulls in the correct nullable legacy representations', async function() {
+      await run(`CREATE PROCEDURE #legacy_temporal_output
+        @dt datetime OUTPUT,@sm smalldatetime OUTPUT,@emptyDt datetime OUTPUT,@emptySm smalldatetime OUTPUT AS
+        SET @dt=DATETIMEFROMPARTS(1753,1,1,0,0,0,3);
+        SET @sm=CONVERT(smalldatetime,DATETIMEFROMPARTS(2024,2,29,12,0,29,999));
+        SET @emptyDt=NULL; SET @emptySm=NULL;`);
+      const result = await run('#legacy_temporal_output', (request) => {
+        request.addOutputParameter('dt', TYPES.DateTime, null);
+        request.addOutputParameter('sm', TYPES.SmallDateTime, null);
+        request.addOutputParameter('emptyDt', TYPES.DateTime, null);
+        request.addOutputParameter('emptySm', TYPES.SmallDateTime, null);
+      }, true);
+      assert.hasAllKeys(result.outputs, ['dt', 'sm', 'emptyDt', 'emptySm']);
+      assert.instanceOf(result.outputs.dt.value, Temporal.PlainDateTime);
+      assert.instanceOf(result.outputs.sm.value, Temporal.PlainDateTime);
+      assert.strictEqual(String(result.outputs.dt.value), '1753-01-01T00:00:00.003');
+      assert.strictEqual(String(result.outputs.sm.value), '2024-02-29T12:01:00');
+      assert.deepEqual(result.outputs.emptyDt, { value: null, scale: undefined });
+      assert.deepEqual(result.outputs.emptySm, { value: null, scale: undefined });
+    });
+
+    it('returns legacy sql_variant subtypes and typed nulls without Date fallback', async function() {
+      for (const type of [TYPES.DateTime, TYPES.SmallDateTime]) {
+        for (const nullValue of [false, true]) {
+          const value = nullValue ? null : Temporal.PlainDateTime.from('2024-02-29T12:00:00');
+          for (const sql of ['SELECT @p', 'DECLARE @v sql_variant=@p; SELECT @v;']) {
+            const result = await run(sql, (request) => request.addParameter('p', type, value));
+            assert.lengthOf(result.rows, 1);
+            if (nullValue) {
+              assert.isNull(result.rows[0][0]);
+            } else {
+              assert.instanceOf(result.rows[0][0], Temporal.PlainDateTime);
+              assert.strictEqual(String(result.rows[0][0]), value!.toString());
+            }
+          }
+        }
+      }
+    });
+
+    it('rejects legacy overflow, fine fractions and coercion with named errors and permits connection reuse', async function() {
+      for (const [type, value] of [
+        [TYPES.DateTime, Temporal.PlainDateTime.from('9999-12-31T23:59:59.999')],
+        [TYPES.SmallDateTime, Temporal.PlainDateTime.from('2079-06-06T23:59:29.999')],
+        [TYPES.DateTime, Temporal.PlainDateTime.from('1752-12-31T23:59:59.998')],
+        [TYPES.SmallDateTime, Temporal.PlainDateTime.from('1899-12-31T23:59:29.998')],
+        [TYPES.DateTime, Temporal.PlainDateTime.from('2024-01-01T00:00:00.000001')],
+        [TYPES.SmallDateTime, Temporal.PlainDateTime.from('2024-01-01T00:00:00.000000001')],
+        [TYPES.DateTime, new Date()],
+        [TYPES.SmallDateTime, undefined]
+      ] as const) {
+        let failure: unknown;
+        try {
+          await run('SELECT @badLegacy', (request) => request.addParameter('badLegacy', type, value));
+        } catch (error) {
+          failure = error;
+        }
+        if (!(failure instanceof RequestError)) {
+          assert.fail('Expected legacy parameter validation error');
+        }
+        assert.strictEqual(failure.code, 'EPARAM');
+        assert.include(failure.message, 'badLegacy');
+        assert.instanceOf(failure.cause, value instanceof Temporal.PlainDateTime ? RangeError : TypeError);
+        assert.deepEqual((await run('SELECT 1')).rows, [[1]]);
+      }
+    });
   });
 });

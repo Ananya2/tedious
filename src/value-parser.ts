@@ -1,7 +1,7 @@
 import Parser, { type ParserOptions } from './token/stream-parser';
 import { type Metadata, readCollation } from './metadata-parser';
 import { TYPE } from './data-type';
-import { assertNewTemporalSupport, dateFromDays, isTemporalType, timeFromUnits, timeLength, validateTemporalScale, type NewTemporalType } from './data-types/temporal';
+import { assertNewTemporalSupport, dateFromDays, isTemporalType, legacyDateTimeFromUnits, timeFromUnits, timeLength, validateTemporalScale, type NewTemporalType, type LegacyTemporalType } from './data-types/temporal';
 
 import iconv from 'iconv-lite';
 import { bufferToLowerCaseGuid, bufferToUpperCaseGuid } from './guid-parser';
@@ -288,16 +288,32 @@ function readValue(buf: Buffer, offset: number, metadata: Metadata, options: Par
     }
 
     case 'SmallDateTime': {
+      if (options.useNewTypes) {
+        return readNewLegacyTemporal(buf, offset, 'SmallDateTime');
+      }
       return readSmallDateTime(buf, offset, options.useUTC);
     }
 
     case 'DateTime': {
+      if (options.useNewTypes) {
+        return readNewLegacyTemporal(buf, offset, 'DateTime');
+      }
       return readDateTime(buf, offset, options.useUTC);
     }
 
     case 'DateTimeN': {
+      if (options.useNewTypes && metadata.dataLength !== 4 && metadata.dataLength !== 8) {
+        throw new RangeError('Invalid DateTimeN metadata length.');
+      }
       let dataLength;
       ({ offset, value: dataLength } = readUInt8(buf, offset));
+
+      if (options.useNewTypes && dataLength !== 0) {
+        if (dataLength !== metadata.dataLength) {
+          throw new RangeError('DateTimeN value length does not match its metadata.');
+        }
+        return readNewLegacyTemporal(buf, offset, dataLength === 4 ? 'SmallDateTime' : 'DateTime');
+      }
 
       switch (dataLength) {
         case 0:
@@ -474,6 +490,15 @@ function readVariant(buf: Buffer, offset: number, options: ParserOptions, dataLe
 
   if (options.useNewTypes) {
     assertNewTemporalSupport(type.name);
+    if (type.name === 'DateTime' || type.name === 'SmallDateTime') {
+      if (propBytes !== 0 || dataLength !== (type.name === 'DateTime' ? 8 : 4)) {
+        throw new RangeError('Invalid legacy temporal sql_variant metadata.');
+      }
+      return readNewLegacyTemporal(buf, offset, type.name);
+    }
+    if (type.name === 'DateTimeN') {
+      throw new RangeError('DateTimeN is not a valid sql_variant base type.');
+    }
     if (type.name === 'Date' || type.name === 'Time' || type.name === 'DateTime2') {
       if (propBytes !== (type.name === 'Date' ? 0 : 1) || dataLength <= 0) {
         throw new RangeError('Invalid temporal sql_variant metadata.');
@@ -756,6 +781,16 @@ function readDateTime(buf: Buffer, offset: number, useUTC: boolean): Result<Date
 
 interface DateWithNanosecondsDelta extends Date {
   nanosecondsDelta: number;
+}
+
+function readNewLegacyTemporal(buf: Buffer, offset: number, name: LegacyTemporalType): Result<unknown> {
+  const dataLength = name === 'DateTime' ? 8 : 4;
+  if (buf.length < offset + dataLength) {
+    throw new NotEnoughDataError(offset + dataLength);
+  }
+  const days = name === 'DateTime' ? buf.readInt32LE(offset) : buf.readUInt16LE(offset);
+  const units = name === 'DateTime' ? buf.readUInt32LE(offset + 4) : buf.readUInt16LE(offset + 2);
+  return new Result(legacyDateTimeFromUnits(name, days, units), offset + dataLength);
 }
 
 function readNewTemporal(buf: Buffer, offset: number, dataLength: number, name: NewTemporalType, scale?: number): Result<unknown> {
