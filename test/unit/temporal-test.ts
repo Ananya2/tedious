@@ -38,6 +38,27 @@ function variant(type: DataType, wire: Buffer, scale?: number): Buffer {
   return Buffer.concat([length, body]);
 }
 
+function offsetWire(epochNanoseconds: bigint, minutes: number, scale: number): Buffer {
+  const timeBytes = scale <= 2 ? 3 : scale <= 4 ? 4 : 5;
+  const nanosecondsPerDay = 86400000000000n;
+  const sinceYearOne = epochNanoseconds + 62135596800000000000n;
+  const wire = Buffer.alloc(timeBytes + 6);
+  wire[0] = timeBytes + 5;
+  wire.writeUIntLE(Number(sinceYearOne % nanosecondsPerDay / (10n ** BigInt(9 - scale))), 1, timeBytes);
+  wire.writeUIntLE(Number(sinceYearOne / nanosecondsPerDay), timeBytes + 1, 3);
+  wire.writeInt16LE(minutes, timeBytes + 4);
+  return wire;
+}
+
+function assertOffsetValue(actual: unknown, expected: Temporal.ZonedDateTime) {
+  if (!(actual instanceof Temporal.ZonedDateTime)) {
+    assert.fail('Expected a Temporal.ZonedDateTime');
+  }
+  assert.strictEqual(actual.epochNanoseconds, expected.epochNanoseconds);
+  assert.strictEqual(actual.offsetNanoseconds, expected.offsetNanoseconds);
+  assert.strictEqual(actual.timeZoneId, expected.offset);
+}
+
 describe('AB#51031 exact temporal transport', function() {
   for (const [text, days] of [['0001-01-01', 0], ['2024-02-29', 738944], ['9999-12-31', 3652058]] as const) {
     it(`date encodes independent day-count fixture ${text}`, function() {
@@ -159,6 +180,86 @@ describe('AB#51031 exact temporal transport', function() {
       assert.strictEqual(String(result), value.toString());
       assert.deepEqual(encode(TYPES.DateTimeOffset, result, 7), wire);
       assert.strictEqual(String(readValue(variant(TYPES.DateTimeOffset, wire, 7), 0, metadata(TYPES.Variant), parserOptions).value), value.toString());
+    }
+  });
+
+  it('preserves signed sub-hour offsets and independent boundary wire units at every scale', function() {
+    const first = -62135596800000000000n;
+    const end = 253402300800000000000n;
+    const midnight = 1704067200000000000n;
+    for (const [zone, minutes] of [
+      ['-14:00', -840], ['-05:45', -345], ['-00:01', -1], ['+00:00', 0],
+      ['+00:01', 1], ['+05:45', 345], ['+14:00', 840]
+    ] as const) {
+      const shift = BigInt(minutes) * 60000000000n;
+      for (let scale = 0; scale <= 7; scale++) {
+        const quantum = 10n ** BigInt(9 - scale);
+        const min = shift < 0n ? first - shift : first;
+        const max = shift > 0n ? end - shift - quantum : end - quantum;
+        for (const epoch of [min, min + quantum, max - quantum, max, midnight - quantum, midnight + quantum]) {
+          const value = new Temporal.ZonedDateTime(epoch, zone);
+          const expected = offsetWire(epoch, minutes, scale);
+          for (const useUTC of [true, false]) {
+            assert.deepEqual(encode(TYPES.DateTimeOffset, value, scale, { ...options, useUTC }), expected);
+          }
+          const result = readValue(expected, 0, metadata(TYPES.DateTimeOffset, scale), parserOptions);
+          assertOffsetValue(result.value, value);
+          assert.strictEqual(result.offset, expected.length);
+          assert.deepEqual(encode(TYPES.DateTimeOffset, result.value, scale), expected);
+          const wrapped = variant(TYPES.DateTimeOffset, expected, scale);
+          const variantResult = readValue(wrapped, 0, metadata(TYPES.Variant), parserOptions);
+          assertOffsetValue(variantResult.value, value);
+          assert.strictEqual(variantResult.offset, wrapped.length);
+        }
+        for (const epoch of [min - quantum, max + quantum]) {
+          assert.throws(() => resolveParameter({
+            name: 'p', type: TYPES.DateTimeOffset, value: new Temporal.ZonedDateTime(epoch, zone), scale, output: false
+          }, undefined, options), RangeError);
+        }
+      }
+    }
+  });
+
+  it('keeps new-mode non-temporal sql_variant values and nulls unchanged', function() {
+    const wire = Buffer.from([6, 0, 0, 0, TYPES.Int.id, 0, 0x78, 0x56, 0x34, 0x12]);
+    for (const useNewTypes of [true, false]) {
+      const result = readValue(wire, 0, metadata(TYPES.Variant), { ...parserOptions, useNewTypes });
+      assert.strictEqual(result.value, 0x12345678);
+      assert.strictEqual(result.offset, wire.length);
+      const empty = readValue(Buffer.alloc(4), 0, metadata(TYPES.Variant), { ...parserOptions, useNewTypes });
+      assert.isNull(empty.value);
+      assert.strictEqual(empty.offset, 4);
+    }
+  });
+
+  it('transports exact offset values without legacy validation or temporal text coercion', async function() {
+    const value = new Temporal.ZonedDateTime(1704067199999999900n, '-00:01');
+    const expected = offsetWire(value.epochNanoseconds, -1, 7);
+    const sandbox = sinon.createSandbox();
+    const forbidden = new Error('Unexpected legacy or temporal text conversion');
+    try {
+      sandbox.stub(TYPES.DateTimeOffset, 'validate').throws(forbidden);
+      sandbox.stub(Date, 'parse').throws(forbidden);
+      for (const prototype of [Temporal.ZonedDateTime.prototype, Temporal.PlainDateTime.prototype, Temporal.PlainDate.prototype, Temporal.PlainTime.prototype]) {
+        for (const method of ['toString', 'toJSON', 'valueOf'] as const) {
+          sandbox.stub(prototype, method).throws(forbidden);
+        }
+      }
+      const request = new Request('SELECT @p', () => {});
+      request.addParameter('p', TYPES.DateTimeOffset, value, { scale: 7 });
+      request.validateParameters(undefined, options);
+      assert.strictEqual(request.parameters[0].value, value);
+      assert.strictEqual(request.resolvedParameters[0].data.value, value);
+      const chunks: Buffer[] = [];
+      for await (const chunk of new RpcRequestPayload('test', request.resolvedParameters, Buffer.alloc(8), options)) {
+        chunks.push(chunk);
+      }
+      assert.deepEqual(Buffer.concat(chunks).subarray(-expected.length), expected);
+      assertOffsetValue(readValue(expected, 0, metadata(TYPES.DateTimeOffset, 7), parserOptions).value, value);
+      const coercible = { toString() { throw forbidden; }, valueOf() { throw forbidden; } };
+      assert.throws(() => encode(TYPES.DateTimeOffset, coercible), TypeError);
+    } finally {
+      sandbox.restore();
     }
   });
 
@@ -297,6 +398,41 @@ describe('AB#51031 exact temporal transport', function() {
       assert.strictEqual(token.paramName, 'p');
       assert.strictEqual(String(token.value), value.toString());
       assert.strictEqual(token.metadata.scale, 7);
+    }
+  });
+
+  it('keeps mixed null offset rows aligned when ROW and NBCROW tokens arrive byte-by-byte', async function() {
+    for (let scale = 0; scale <= 7; scale++) {
+      const quantum = 10n ** BigInt(9 - scale);
+      const first = new Temporal.ZonedDateTime(1704067200000000000n - quantum, '-00:01');
+      const last = new Temporal.ZonedDateTime(1704067200000000000n + quantum, '+05:45');
+      for (const tokenType of [0xd1, 0xd2]) {
+        const row = Buffer.concat([
+          Buffer.from(tokenType === 0xd1 ? [tokenType] : [tokenType, 2]),
+          offsetWire(first.epochNanoseconds, -1, scale),
+          ...(tokenType === 0xd1 ? [Buffer.from([0])] : []),
+          offsetWire(last.epochNanoseconds, 345, scale),
+          Buffer.from([0x78, 0x56, 0x34, 0x12])
+        ]);
+        const columns = [
+          metadata(TYPES.DateTimeOffset, scale), metadata(TYPES.DateTimeOffset, scale),
+          metadata(TYPES.DateTimeOffset, scale), metadata(TYPES.Int)
+        ];
+        const tokens = [];
+        for await (const token of Parser.parseTokens(Array.from(row, (byte) => Buffer.from([byte])), parserOptions, columns)) {
+          tokens.push(token);
+        }
+        assert.lengthOf(tokens, 1);
+        const token = tokens[0];
+        if (!(token instanceof RowToken) && !(token instanceof NBCRowToken)) {
+          assert.fail('Expected a row token');
+        }
+        assert.lengthOf(token.columns, 4);
+        assertOffsetValue(token.columns[0].value, first);
+        assert.isNull(token.columns[1].value);
+        assertOffsetValue(token.columns[2].value, last);
+        assert.strictEqual(token.columns[3].value, 0x12345678);
+      }
     }
   });
 

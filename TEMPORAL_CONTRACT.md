@@ -115,8 +115,11 @@ The datetimeoffset TDS payload contains UTC day/time fields followed by signed
 offset minutes. The exact writer derives those UTC fields from the supplied
 instant, not the host timezone, and writes the supplied offset. Decoding applies
 that offset to the UTC fields, preserving both instant and local calendar fields.
-There is no intermediate `Date` or temporal text payload. Formatting a numeric
-`+HH:mm` zone identifier for the Temporal constructor is not string transport.
+Tedious does not route the exact value through a `Date` or temporal text payload.
+The pinned Temporal polyfill internally uses `Date` for calendar arithmetic while
+retaining microseconds and nanoseconds separately; this is not a millisecond-only
+transport intermediary. Formatting a numeric `+HH:mm` zone identifier for the
+Temporal constructor is not string transport.
 
 ## Precision, ranges and validation
 

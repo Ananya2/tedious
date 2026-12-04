@@ -118,7 +118,7 @@ describe('AB#51031/51032 live exact temporal transport (TDS 7.4)', function() {
   for (let scale = 0; scale <= 7; scale++) {
     it(`stores datetimeoffset(${scale}) with exact fractions, signed offsets and UTC/local day crossings`, async function() {
       const fraction = scale ? '.' + '1234567'.slice(0, scale) : '';
-      for (const zone of ['UTC', '+05:30', '-07:00', '+14:00', '-14:00', '+05:45']) {
+      for (const zone of ['UTC', '+05:30', '-07:00', '+14:00', '-14:00', '+05:45', '-05:45', '-00:01', '+00:01']) {
         for (const text of ['2024-01-01T00:15:00', '2024-12-31T23:45:00']) {
           const value = Temporal.PlainDateTime.from(text + fraction).toZonedDateTime(zone);
           const result = await run(
@@ -135,6 +135,74 @@ describe('AB#51031/51032 live exact temporal transport (TDS 7.4)', function() {
             value.year, value.month, value.day, value.hour, value.minute, value.second
           ]);
         }
+      }
+    });
+
+    it(`reads server-created datetimeoffset(${scale}) values and variants with signed minute offsets`, async function() {
+      for (const [zone, minutes] of [['-05:45', -345], ['-00:01', -1], ['+00:01', 1], ['+05:45', 345]] as const) {
+        for (const [hour, minute, second, baseEpoch, fraction] of [
+          [0, 0, 0, 1709164800000000000n, scale === 0 ? 0 : 1],
+          [23, 59, 59, 1709251199000000000n, 10 ** scale - 1]
+        ] as const) {
+          const epoch = baseEpoch + BigInt(fraction) * (10n ** BigInt(9 - scale)) - BigInt(minutes) * 60000000000n;
+          const expected = new Temporal.ZonedDateTime(epoch, zone);
+          const result = await run(
+            `DECLARE @v datetimeoffset(${scale}) = DATETIMEOFFSETFROMPARTS(
+               2024,2,29,${hour},${minute},${second},${fraction},${Math.trunc(minutes / 60)},${minutes % 60},${scale});
+             DECLARE @variant sql_variant = @v;
+             SELECT @v,@variant,DATEPART(tz,@v),DATEPART(nanosecond,@v),SQL_VARIANT_PROPERTY(@variant,'Scale');`
+          );
+          assert.lengthOf(result.rows, 1);
+          assertOffsetValue(result.rows[0][0], expected);
+          assertOffsetValue(result.rows[0][1], expected);
+          assert.strictEqual(result.scales[0][0], scale);
+          assert.deepEqual(result.rows[0].slice(2), [minutes, fraction * (10 ** (9 - scale)), scale]);
+        }
+      }
+    });
+
+    it(`reads signed datetimeoffset(${scale}) procedure/prepared outputs and typed nulls exactly once`, async function() {
+      const fraction = 10 ** scale - 1;
+      await run(`CREATE PROCEDURE #signed_offset_output
+        @oh int, @om int, @value datetimeoffset(${scale}) OUTPUT, @empty datetimeoffset(${scale}) OUTPUT AS
+        SET @value = DATETIMEOFFSETFROMPARTS(2024,2,29,23,59,59,${fraction},@oh,@om,${scale});
+        SET @empty = NULL;`);
+      for (const [zone, minutes] of [['-05:45', -345], ['-00:01', -1], ['+00:01', 1], ['+05:45', 345]] as const) {
+        const epoch = 1709251199000000000n + BigInt(fraction) * (10n ** BigInt(9 - scale)) - BigInt(minutes) * 60000000000n;
+        const expected = new Temporal.ZonedDateTime(epoch, zone);
+        const procedure = await run('#signed_offset_output', (request) => {
+          request.addParameter('oh', TYPES.Int, Math.trunc(minutes / 60));
+          request.addParameter('om', TYPES.Int, minutes % 60);
+          request.addOutputParameter('value', TYPES.DateTimeOffset, null, { scale });
+          request.addOutputParameter('empty', TYPES.DateTimeOffset, null, { scale });
+        }, true);
+        assert.hasAllKeys(procedure.outputs, ['value', 'empty']);
+        assertOffsetValue(procedure.outputs.value.value, expected);
+        assert.strictEqual(procedure.outputs.value.scale, scale);
+        assert.deepEqual(procedure.outputs.empty, { value: null, scale });
+
+        const outputs = await new Promise<QueryResult['outputs']>((resolve, reject) => {
+          const values: QueryResult['outputs'] = {};
+          const request = new Request(
+            `SET @value = DATETIMEOFFSETFROMPARTS(2024,2,29,23,59,59,${fraction},${Math.trunc(minutes / 60)},${minutes % 60},${scale}); SET @empty = NULL;`,
+            (error) => (error ? reject(error) : resolve(values))
+          );
+          request.addOutputParameter('value', TYPES.DateTimeOffset, undefined, { scale });
+          request.addOutputParameter('empty', TYPES.DateTimeOffset, undefined, { scale });
+          request.once('error', reject);
+          request.once('prepared', () => {
+            request.on('returnValue', (name, value, metadata) => {
+              assert.notProperty(values, name, 'each prepared output must arrive exactly once');
+              values[name] = { value, scale: metadata.scale };
+            });
+            connection.execute(request, { value: null, empty: null });
+          });
+          connection.prepare(request);
+        });
+        assert.hasAllKeys(outputs, ['value', 'empty']);
+        assertOffsetValue(outputs.value.value, expected);
+        assert.strictEqual(outputs.value.scale, scale);
+        assert.deepEqual(outputs.empty, { value: null, scale });
       }
     });
   }

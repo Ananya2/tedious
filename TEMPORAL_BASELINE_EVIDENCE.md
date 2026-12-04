@@ -481,3 +481,49 @@ high-confidence correctness defects. The reviewer did not execute tests.
 | Linux / macOS clients | not started | No client execution performed |
 | Full locked install / immutable package qualification | blocked | S10.2 package-feed/TLS limitation remains; separate 51034 |
 | Legacy temporal types / Prisma integration / upstream contribution | not started | Separate 51033 / 51035 / 51036 work |
+
+### PR #3 retained edge-case regressions, 2026-12-04
+
+The review's supplemental checks are now represented by focused regressions in
+the existing unit and live suites; no production implementation, dependency or
+lockfile changed.
+
+- Independent BigInt wire expectations cover seven numeric offsets
+  (-14:00, -05:45, -00:01, +00:00, +00:01, +05:45, +14:00), all eight scales,
+  the intersected local/UTC range boundaries and their neighboring units, and
+  the units immediately before/after UTC midnight. The 336 valid fixtures
+  exercise both `useUTC` settings, native/variant decoding and exact re-encoding;
+  112 out-of-range values are rejected during parameter resolution.
+- Byte-fragmented ROW/NBCROW fixtures include two distinct signed offsets,
+  an intervening null and an adjacent integer sentinel at every scale.
+  Non-temporal integer and null `sql_variant` compatibility is also retained.
+- A conversion guard exercises parameter resolution, the RPC payload and
+  decoding while legacy validation, `Date.parse` and Temporal
+  `toString`/`toJSON`/`valueOf` throw. It preserves input object identity and
+  rejects coercible objects without invoking their conversion methods. It does
+  not ban the polyfill's internal, lossless calendar use of `Date`.
+- New live cases read server-created `DATETIMEOFFSETFROMPARTS` values and variants
+  independently of the writer, including the smallest fraction, final fraction
+  before midnight and signed sub-hour offsets at scales 0..7. Procedure and
+  prepared outputs retain the offset and scale, deliver each output exactly
+  once and preserve typed nulls; prepared listeners start after preparation.
+  Existing bound-storage assertions also include -05:45 and +/-00:01.
+
+Executed on a Windows x64 Node 26.13.0 client: **814 full UTC unit tests** and
+**74 focused temporal/configuration/parameter tests** passed. ESLint, TypeScript,
+the 107-file build and declaration generation passed. The retained live suite
+passed **49 tests each** against the same pinned SQL Server 2022
+(16.0.4305.5) and 2025 (17.0.5035.5) Linux images above, with no skips.
+Task-owned disposable containers were removed after execution.
+
+Istanbul coverage from the full unit suite hit all **41/41 instrumented
+statements and 78/78 branch arms starting on changed production lines** in the
+original datetimeoffset PR diff against `a8abc84b`. This is not a claim of 100%
+coverage for the complete parser or repository. Separate in-memory mutations
+discarding the written offset and truncating fractions to milliseconds each
+caused the newly retained tests to fail; source files were not mutated on disk.
+
+This follow-up did not rerun Node 22/24 or Linux/macOS clients. The pre-existing
+locked-install/package-feed blocker and installed-package qualification gap
+remain; the restored non-release validation dependencies described above were
+reused. No cross-platform or immutable-package qualification is added.
