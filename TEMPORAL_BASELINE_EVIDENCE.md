@@ -703,3 +703,64 @@ authenticated readiness and removed. Credentials stayed process-local.
 Linux/macOS clients, Azure SQL and immutable installed-package qualification
 are not established by this receipt. No new public variant metadata API,
 package publication or Prisma integration is claimed.
+
+## Temporal sql_variant per-value metadata
+
+The requester subsequently approved addressing the variant metadata limitation
+on a new branch. This receipt supersedes only the variant limitation recorded
+in the PR #5 follow-up above. The implementation starts from merged master
+`847a4eceb601d65f635ce815cc6482aea9e1c241`, which includes PR #5.
+
+With `useNewTypes: true`, each non-null temporal variant now carries
+`metadata.variantMetadata` containing its existing Tedious datatype object and
+the embedded scale for time/datetime2/datetimeoffset. The scale is undefined
+for fixed-precision date/datetime/smalldatetime subtypes. The value remains
+the original Temporal class; no wrapper, text transport or extra SQL metadata
+query is required. Outer column type/scale and shared metadata are unchanged.
+Null, non-temporal and flag-off results omit the field.
+
+Executed qualification on 2026-12-04:
+
+- All four new focused regression cases failed before implementation and
+  passed afterward. Parameterized fixtures cover all six temporal families
+  and every modern scale 0 through 7.
+- Byte-fragmented ROW/NBCROW and RETURNVALUE streams cover mixed subtypes,
+  changing scales, nulls, a non-temporal integer, flag-off classes and shape,
+  named/positional columns, frozen shared metadata and retained earlier
+  values. A following integer guards stream alignment.
+- Malformed cases cover outer lengths smaller than the header, larger
+  lengths with the extra bytes present, unknown base type IDs, invalid
+  property counts/scales and truncated values. The oversized-payload case
+  was added after review; all four focused cases were rerun successfully on
+  all three runtimes afterward.
+- ESLint, TypeScript, the 107-file Babel build and declaration generation
+  passed. Full units passed **835 per runtime** on Node **22.23.5**,
+  **24.22.1** and **26.13.0**.
+- Compiled JavaScript smoke tests passed on all three runtimes, verifying
+  public Temporal constructor identity, subtype/scale propagation to row
+  metadata, shared metadata isolation and flag-off compatibility.
+- Live SQL Server **2022 16.0.4305.5** and **2025 17.0.5035.5** each passed
+  the complete runtime/protocol matrix on those Windows clients.
+  TDS **7.3.A, 7.3.B and 7.4** each passed **62 native transport cases** per
+  server/runtime; TDS **7.1/7.2** each passed **18 rejection/reuse cases**.
+  This is **1,332 cumulative executions across 30 combinations**: 1,116
+  supported-protocol executions and 216 rejection executions, with zero
+  failures or pending tests.
+- Native SQL constructors and `SQL_VARIANT_PROPERTY` independently verify
+  subtype, value and modern scale across mixed server-created rows. Equal
+  time/datetime2/datetimeoffset values at scales 2 and 7 are distinguished
+  by driver metadata. Prepared variant results cover those scales and nulls.
+- Independent Rubber Duck review of source, docs and changed tests found no
+  blocking, high or medium findings.
+
+Variant input/output parameter binding remains unimplemented. RETURNVALUE
+metadata coverage is synthetic token-level evidence, not live public variant
+output binding. Flag-off evidence here is unit/compiled-smoke coverage, not
+a separate live flag-off matrix. Non-temporal metadata, including Decimal,
+is outside this temporal extension.
+
+Only disposable task-owned localhost SQL containers were used; authenticated
+readiness was checked, process-local credentials were not saved, and all owned
+containers and scratch helpers were removed. Linux/macOS clients, Azure SQL,
+immutable installed-package qualification and Prisma integration remain
+unverified. Nothing was published by this implementation.

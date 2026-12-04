@@ -16,6 +16,7 @@ import RpcRequestPayload from '../../src/rpcrequest-payload';
 import DateTimeN from '../../src/data-types/datetimen';
 import { readMetadata } from '../../src/metadata-parser';
 import { ReturnValueTokenReader } from '../../src/token/returnvalue-token-parser';
+import { type Column } from '../../src/token/row-token-parser';
 
 const options = { useNewTypes: true, useUTC: true, tdsVersion: '7_4' } as InternalConnectionOptions;
 const parserOptions = options as ParserOptions;
@@ -62,6 +63,163 @@ function assertOffsetValue(actual: unknown, expected: Temporal.ZonedDateTime) {
   assert.strictEqual(actual.offsetNanoseconds, expected.offsetNanoseconds);
   assert.strictEqual(actual.timeZoneId, expected.offset);
 }
+
+describe('Temporal sql_variant value metadata', function() {
+  const fixtures: { type: DataType, value: unknown, scale?: number }[] = [
+    { type: TYPES.Date, value: Temporal.PlainDate.from('0001-01-01') },
+    { type: TYPES.DateTime, value: Temporal.PlainDateTime.from('9999-12-31T23:59:59.997') },
+    { type: TYPES.SmallDateTime, value: Temporal.PlainDateTime.from('2079-06-06T23:59') }
+  ];
+  for (let scale = 0; scale <= 7; scale++) {
+    const dateTime = Temporal.PlainDateTime.from(`2024-02-29T12:34:56${scale ? '.' + '1'.repeat(scale) : ''}`);
+    fixtures.push(
+      { type: TYPES.Time, value: dateTime.toPlainTime(), scale },
+      { type: TYPES.DateTime2, value: dateTime, scale },
+      { type: TYPES.DateTimeOffset, value: dateTime.toZonedDateTime('-00:01'), scale }
+    );
+  }
+
+  it('retains the validated temporal subtype and every declared scale without wrapping the value', function() {
+    for (const { type, value, scale } of fixtures) {
+      const wire = variant(type, encode(type, value, scale), scale);
+      const column = Object.freeze(metadata(TYPES.Variant));
+      const result = readValue(wire, 0, column, parserOptions);
+      assert.deepEqual(result.variantMetadata, { type, scale });
+      assert.strictEqual(String(result.value), String(value));
+      assert.strictEqual(result.offset, wire.length);
+      assert.notProperty(column, 'variantMetadata');
+      assert.notProperty(result.value, 'variantMetadata');
+    }
+  });
+
+  it('keeps mixed subtypes, scales and nulls isolated across fragmented ROW/NBCROW and named columns', async function() {
+    const cases = [
+      ...fixtures.slice(0, 3), null,
+      ...fixtures.slice(3), { type: TYPES.Int, value: 42, scale: undefined }, null
+    ];
+    for (const useNewTypes of [true, false]) {
+      for (const useColumnNames of [true, false]) {
+        for (const marker of [0xd1, 0xd2]) {
+          const column = Object.freeze({ ...metadata(TYPES.Variant), colName: 'v', dataLength: 8016 });
+          const guard = Object.freeze({ ...metadata(TYPES.Int), colName: 'guard' });
+          const bytes = Buffer.concat(cases.map((fixture) => Buffer.concat([
+            Buffer.from(marker === 0xd1 ? [marker] : [marker, fixture === null ? 1 : 0]),
+            ...(fixture === null ? (marker === 0xd1 ? [Buffer.alloc(4)] : []) :
+              [variant(fixture.type, encode(fixture.type, fixture.value, fixture.scale), fixture.scale)]),
+            Buffer.from([0x78, 0x56, 0x34, 0x12])
+          ])));
+          const rows: (RowToken | NBCRowToken)[] = [];
+          for await (const token of Parser.parseTokens(Array.from(bytes, (byte) => Buffer.from([byte])),
+                                                       { ...parserOptions, useNewTypes, useColumnNames }, [column, guard])) {
+            if (!(token instanceof RowToken) && !(token instanceof NBCRowToken)) {
+              assert.fail('Expected a row');
+            }
+            rows.push(token);
+          }
+          assert.lengthOf(rows, cases.length);
+          for (let i = 0; i < cases.length; i++) {
+            const fixture = cases[i];
+            const cell: Column = rows[i].columns[useColumnNames ? 'v' : 0];
+            assert.strictEqual(rows[i].columns[useColumnNames ? 'guard' : 1].value, 0x12345678);
+            assert.strictEqual(cell.metadata.type, TYPES.Variant);
+            assert.isUndefined(cell.metadata.scale);
+            if (fixture && useNewTypes && fixture.type !== TYPES.Int) {
+              assert.deepEqual(cell.metadata.variantMetadata, { type: fixture.type, scale: fixture.scale });
+              assert.notStrictEqual(cell.metadata, column);
+              assert.strictEqual(String(cell.value), String(fixture.value));
+            } else {
+              assert.strictEqual(cell.metadata, column);
+              assert.notProperty(cell.metadata, 'variantMetadata');
+              if (fixture === null) {
+                assert.isNull(cell.value);
+              } else if (fixture.type === TYPES.Int) {
+                assert.strictEqual(cell.value, 42);
+              } else {
+                assert.instanceOf(cell.value, Date);
+              }
+            }
+          }
+          assert.notProperty(column, 'variantMetadata');
+        }
+      }
+    }
+  });
+
+  it('retains per-value metadata on byte-fragmented output tokens without leaking it to nulls or integers', async function() {
+    const cases = [...fixtures, null, { type: TYPES.Int, value: 42, scale: undefined }, null];
+    const bytes = Buffer.concat(cases.map((fixture) => {
+      const output = new WritableTrackingBuffer();
+      output.writeUInt8(0xac);
+      output.writeUInt16LE(0);
+      output.writeBVarchar('@v', 'ucs2');
+      output.writeUInt8(1);
+      output.writeUInt32LE(0);
+      output.writeUInt16LE(0);
+      output.writeUInt8(TYPES.Variant.id);
+      output.writeUInt32LE(8016);
+      output.writeBuffer(fixture === null ? Buffer.alloc(4) : variant(fixture.type, encode(fixture.type, fixture.value, fixture.scale), fixture.scale));
+      return output.data;
+    }));
+    for (const useNewTypes of [true, false]) {
+      const tokens: ReturnValueToken[] = [];
+      for await (const token of Parser.parseTokens(Array.from(bytes, (byte) => Buffer.from([byte])), { ...parserOptions, useNewTypes })) {
+        if (!(token instanceof ReturnValueToken)) {
+          assert.fail('Expected output token');
+        }
+        tokens.push(token);
+      }
+      assert.lengthOf(tokens, cases.length);
+      for (let i = 0; i < cases.length; i++) {
+        const fixture = cases[i];
+        const token = tokens[i];
+        assert.strictEqual(token.metadata.type, TYPES.Variant);
+        assert.isUndefined(token.metadata.scale);
+        assert.strictEqual(token.paramName, 'v');
+        if (useNewTypes && fixture && fixture.type !== TYPES.Int) {
+          assert.deepEqual(token.metadata.variantMetadata, { type: fixture.type, scale: fixture.scale });
+          assert.strictEqual(String(token.value), String(fixture.value));
+        } else {
+          assert.notProperty(token.metadata, 'variantMetadata');
+          if (fixture === null) {
+            assert.isNull(token.value);
+          } else if (fixture.type === TYPES.Int) {
+            assert.strictEqual(token.value, 42);
+          } else {
+            assert.instanceOf(token.value, Date);
+          }
+        }
+      }
+    }
+  });
+
+  it('rejects malformed or incomplete variants without publishing provisional metadata', async function() {
+    for (const { type, value, scale } of fixtures) {
+      const wire = variant(type, encode(type, value, scale), scale);
+      const malformed = [Buffer.from(wire), Buffer.from(wire), Buffer.from(wire)];
+      malformed[0].writeUInt32LE(1);
+      malformed[1][4] = 0xff;
+      malformed[2][5] = 0xff;
+      const oversized = Buffer.concat([wire, Buffer.from([0])]);
+      oversized.writeUInt32LE(wire.readUInt32LE(0) + 1);
+      malformed.push(oversized);
+      if (scale !== undefined) {
+        const invalidScale = Buffer.from(wire);
+        invalidScale[6] = 8;
+        malformed.push(invalidScale);
+      }
+      for (const bytes of malformed) {
+        const column = Object.freeze(metadata(TYPES.Variant));
+        assert.throws(() => readValue(bytes, 0, column, parserOptions), RangeError);
+        assert.notProperty(column, 'variantMetadata');
+      }
+      await rejects(async () => {
+        for await (const token of Parser.parseTokens([Buffer.concat([Buffer.from([0xd1]), wire.subarray(0, -1)])], parserOptions, [metadata(TYPES.Variant)])) {
+          assert.fail(`Incomplete variant must not produce a ${token.name}`);
+        }
+      }, /unexpected end of data/i);
+    }
+  });
+});
 
 describe('AB#51031 exact temporal transport', function() {
   for (const [text, days] of [['0001-01-01', 0], ['2024-02-29', 738944], ['9999-12-31', 3652058]] as const) {

@@ -15,6 +15,10 @@ const PLP_NULL = 0xFFFFFFFFFFFFFFFFn;
 const UNKNOWN_PLP_LEN = 0xFFFFFFFFFFFFFFFEn;
 const DEFAULT_ENCODING = 'utf8';
 
+interface ValueResult extends Result<unknown> {
+  variantMetadata?: Metadata['variantMetadata'];
+}
+
 function readTinyInt(buf: Buffer, offset: number): Result<number> {
   return readUInt8(buf, offset);
 }
@@ -81,7 +85,7 @@ function validateValueMetadata(metadata: Metadata, options: ParserOptions): void
   }
 }
 
-function readValue(buf: Buffer, offset: number, metadata: Metadata, options: ParserOptions): Result<unknown> {
+function readValue(buf: Buffer, offset: number, metadata: Metadata, options: ParserOptions): ValueResult {
   validateValueMetadata(metadata, options);
   const type = metadata.type;
 
@@ -487,11 +491,17 @@ function readNumeric(buf: Buffer, offset: number, dataLength: number, _precision
   return new Result((value * sign) / Math.pow(10, scale), offset);
 }
 
-function readVariant(buf: Buffer, offset: number, options: ParserOptions, dataLength: number): Result<unknown> {
+function readVariant(buf: Buffer, offset: number, options: ParserOptions, dataLength: number): ValueResult {
+  if (options.useNewTypes && dataLength < 2) {
+    throw new RangeError('Invalid sql_variant data length.');
+  }
   let baseType;
   ({ value: baseType, offset } = readUInt8(buf, offset));
 
   const type = TYPE[baseType];
+  if (options.useNewTypes && !type) {
+    throw new RangeError('Invalid sql_variant base type.');
+  }
 
   let propBytes;
   ({ value: propBytes, offset } = readUInt8(buf, offset));
@@ -503,7 +513,7 @@ function readVariant(buf: Buffer, offset: number, options: ParserOptions, dataLe
       if (propBytes !== 0 || dataLength !== (type.name === 'DateTime' ? 8 : 4)) {
         throw new RangeError('Invalid legacy temporal sql_variant metadata.');
       }
-      return readNewLegacyTemporal(buf, offset, type.name);
+      return Object.assign(readNewLegacyTemporal(buf, offset, type.name), { variantMetadata: { type, scale: undefined } });
     }
     if (type.name === 'DateTimeN') {
       throw new RangeError('DateTimeN is not a valid sql_variant base type.');
@@ -516,7 +526,7 @@ function readVariant(buf: Buffer, offset: number, options: ParserOptions, dataLe
       if (propBytes === 1) {
         ({ value: scale, offset } = readUInt8(buf, offset));
       }
-      return readNewTemporal(buf, offset, dataLength, type.name, scale);
+      return Object.assign(readNewTemporal(buf, offset, dataLength, type.name, scale), { variantMetadata: { type, scale } });
     }
   }
 

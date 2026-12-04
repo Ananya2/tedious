@@ -53,6 +53,15 @@ export type BaseMetadata = {
 
 export type Metadata = {
   cryptoMetadata?: CryptoMetadata;
+  /**
+   * Per-value subtype information for non-null temporal sql_variant results
+   * with useNewTypes. Absent from shared column metadata and other values.
+   * Scale is defined only for time, datetime2 and datetimeoffset.
+   */
+  variantMetadata?: {
+    type: DataType;
+    scale: number | undefined;
+  };
 } & BaseMetadata;
 
 function readCollation(buf: Buffer, offset: number): Result<Collation> {

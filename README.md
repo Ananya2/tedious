@@ -104,6 +104,11 @@ It defaults to `false`; existing `Date` behavior is unchanged. See the
 [exact datatype contract](TEMPORAL_CONTRACT.md) for usage, supported paths and
 the remaining legacy-contract approval gate. This is not yet a published
 upstream Tedious feature.
+Non-null temporal `sql_variant` results also include
+`column.metadata.variantMetadata`, with the stored Tedious `type` and the
+declared `scale` for `time`, `datetime2` and `datetimeoffset`. Values remain
+Temporal instances; shared column metadata is unchanged. The field is absent
+for nulls, non-temporal variants and flag-off results.
 
 <a name="name"></a>
 ## Name

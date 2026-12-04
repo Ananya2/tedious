@@ -56,7 +56,8 @@ export class ReturnValueTokenReader implements TokenReader {
       this.header = value;
     }
 
-    const { paramOrdinal, paramName, metadata } = this.header;
+    const { paramOrdinal, paramName } = this.header;
+    let { metadata } = this.header;
     validateValueMetadata(metadata, parser.options);
 
     let value;
@@ -67,6 +68,9 @@ export class ReturnValueTokenReader implements TokenReader {
       const result = readValue(parser.buffer, parser.position, metadata, parser.options);
       parser.position = result.offset;
       value = result.value;
+      if (result.variantMetadata !== undefined) {
+        metadata = { ...metadata, variantMetadata: result.variantMetadata };
+      }
     }
 
     return new ReturnValueToken({ paramOrdinal, paramName, metadata, value });

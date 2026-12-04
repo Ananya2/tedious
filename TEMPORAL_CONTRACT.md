@@ -227,7 +227,7 @@ gate above.
 | RPC and prepared parameters | `resolveParameter`, `RpcRequestPayload`, type writers | Supported; exact class/metadata validation before execution, including prepared declarations and typed nulls |
 | Row / NBC row results | Shared `readValue` via token readers | Supported; byte-at-a-time token tests exercise the shared route |
 | Output parameters | `ReturnValueTokenReader` also calls `readValue` | Supported; live procedure outputs, nulls and scale-7 precision tested |
-| `sql_variant` results | Variant dispatch in `value-parser.ts` | Exact values supported for the six implemented subtypes with explicit scale/length/property validation; per-value subtype/declared-scale metadata is not exposed |
+| `sql_variant` results | Variant dispatch in `value-parser.ts` | Exact values and per-value temporal subtype/scale metadata supported for the six implemented subtypes; scale/length/property validation remains explicit |
 | `sql_variant` parameters | Currently explicitly unimplemented | Remain refused; do not introduce implicit string transport |
 | Bulk load | Column registration | Temporal columns refused at `addColumn`, before request execution |
 | TVP | `tvp.ts` resolves the table before iterating rows | Temporal columns refused before execution or consuming streamed rows |
@@ -254,18 +254,39 @@ substitute 7.4 for an unsupported protocol.
 
 A `sql_variant` column's metadata describes the variant container, not the
 subtype of each row. The embedded temporal scale is validated and used to
-decode the exact value, but is not exposed as `column.metadata.scale` or
-retained on the Temporal object. Equal values stored as `time(2)` and `time(7)`
-are therefore indistinguishable as values, without losing fractional data.
-Declared scale cannot be recovered from the returned value alone.
-This is not a promise of declared-precision formatting for variants.
+decode the exact value. With `useNewTypes: true`, non-null temporal variants
+also expose `column.metadata.variantMetadata`:
 
-Consumers needing that distinction can explicitly select
-`SQL_VARIANT_PROPERTY(v, 'Scale')` alongside `v`; this retrieves metadata and
-does not convert the temporal transport to text. A Prisma requirement for
-automatically exposed per-value variant subtype/scale metadata remains a
-separate contract decision before claiming that integration capability.
-Do not mutate shared column metadata or infer declared scale from the value.
+- `type`: the existing Tedious datatype object for the stored subtype, such
+  as `TYPES.Time` or `TYPES.DateTimeOffset`.
+- `scale`: the declared scale from 0 through 7 for `time`, `datetime2` and
+  `datetimeoffset`. It is `undefined` for the fixed-precision `date`,
+  `datetime` and `smalldatetime` subtypes; their precision follows the type.
+
+The outer `metadata.type` remains `TYPES.Variant`, and `metadata.scale`
+remains the container's scale (`undefined`). Row metadata is copied only
+when per-value metadata is present. Shared `columnMetadata` is never mutated,
+and previously delivered rows retain their own subtype and scale.
+
+The value itself remains the exported Temporal instance. Equal values stored
+as `time(2)` and `time(7)` remain equal as values, but their nested metadata
+distinguishes scales 2 and 7. Consumers can format using that scale without
+an extra `SQL_VARIANT_PROPERTY` query, inferred precision or string transport.
+Declared scale cannot be recovered from the Temporal value alone.
+
+`variantMetadata` is absent for SQL NULL, non-temporal variants and flag-off
+results. A null variant has no embedded subtype or scale to report.
+Non-temporal variant metadata, including Decimal, is not expanded by this
+temporal feature.
+Opt-in decoding explicitly rejects lengths smaller than the variant header
+and unknown base type IDs. Temporal properties, scales, lengths and ranges
+must validate before per-value metadata is delivered.
+
+The same per-value metadata is retained on a received temporal variant
+`RETURNVALUE` token. This does not enable `sql_variant` parameter binding:
+input and output parameters declared with `TYPES.Variant` remain unimplemented.
+Synthetic output-token coverage is distinct from live public parameter
+binding qualification.
 
 ## Prisma boundary and dependency gates
 
@@ -306,6 +327,8 @@ The requester approved the modern-type implementation with these decisions:
 4. The supported/refused modern-type path matrix and preflight guarantees.
 
 The requester also approved fixed-offset `ZonedDateTime` implementation in 51032.
+After PR #5, the requester approved retaining per-value temporal variant
+subtype/scale metadata without changing the Temporal value representation.
 51033 implements the proposed millisecond-aligned native legacy conversion,
 not Prisma's exact-value rejection. The millisecond-aligned input limit remains
 subject to explicit requester approval before merge/release. Finer inputs remain

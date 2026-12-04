@@ -24,6 +24,8 @@ const tdsVersion = process.env.TEDIOUS_TDS_VERSION ?? baseConfig.options?.tdsVer
 interface QueryResult {
   rows: unknown[][];
   scales: (number | undefined)[][];
+  rowMetadata: Metadata[][];
+  columnMetadata: Metadata[][];
   outputs: Record<string, { value: unknown, scale: number | undefined }>;
 }
 
@@ -52,11 +54,20 @@ describe(`AB#51031/51032/51033 live Temporal transport (TDS ${tdsVersion})`, fun
     return new Promise<QueryResult>((resolve, reject) => {
       const rows: unknown[][] = [];
       const scales: (number | undefined)[][] = [];
+      const rowMetadata: Metadata[][] = [];
+      const columnMetadata: Metadata[][] = [];
       const outputs: Record<string, { value: unknown, scale: number | undefined }> = {};
-      const request = new Request(sql, (error) => (error ? reject(error) : resolve({ rows, scales, outputs })));
+      const request = new Request(sql, (error) => (error ? reject(error) : resolve({ rows, scales, rowMetadata, columnMetadata, outputs })));
+      request.on('columnMetadata', (columns) => {
+        if (!Array.isArray(columns)) {
+          assert.fail('Expected array column metadata');
+        }
+        columnMetadata.push(columns);
+      });
       request.on('row', (columns: { value: unknown, metadata: Metadata }[]) => {
         rows.push(columns.map((column) => column.value));
         scales.push(columns.map((column) => column.metadata.scale));
+        rowMetadata.push(columns.map((column) => column.metadata));
       });
       request.on('returnValue', (name, value, metadata) => {
         assert.notProperty(outputs, name, 'each output must arrive exactly once');
@@ -297,7 +308,7 @@ describe(`AB#51031/51032/51033 live Temporal transport (TDS ${tdsVersion})`, fun
     }
   });
 
-  it('retrieves sql_variant declared scale separately without changing the exact value API', async function() {
+  it('distinguishes equal temporal variant values by their declared scale without extra metadata queries', async function() {
     const dateTime = Temporal.PlainDateTime.from('2024-02-29T12:34:56.12');
     for (const [type, value] of [
       [TYPES.Time, dateTime.toPlainTime()], [TYPES.DateTime2, dateTime],
@@ -312,6 +323,80 @@ describe(`AB#51031/51032/51033 live Temporal transport (TDS ${tdsVersion})`, fun
       });
       assert.deepEqual(result.rows.map(([actual, scale]) => [String(actual), scale]), [[value.toString(), 2], [value.toString(), 7]]);
       assert.deepEqual(result.scales.map(([scale]) => scale), [undefined, undefined], 'column metadata describes sql_variant, not its per-row subtype');
+      assert.deepEqual(result.rowMetadata.map(([metadata]) => metadata.variantMetadata), [{ type, scale: 2 }, { type, scale: 7 }]);
+      assert.notProperty(result.columnMetadata[0][0], 'variantMetadata');
+    }
+  });
+
+  it('preserves mixed server-created temporal variant subtype/scale metadata across rows and nulls', async function() {
+    const cases: { sql: string, type: DataType, value: unknown, scale?: number }[] = [
+      { sql: 'DATEFROMPARTS(1,1,1)', type: TYPES.Date, value: Temporal.PlainDate.from('0001-01-01') },
+      { sql: 'DATETIMEFROMPARTS(9999,12,31,23,59,59,997)', type: TYPES.DateTime, value: Temporal.PlainDateTime.from('9999-12-31T23:59:59.997') },
+      { sql: 'SMALLDATETIMEFROMPARTS(2079,6,6,23,59)', type: TYPES.SmallDateTime, value: Temporal.PlainDateTime.from('2079-06-06T23:59') }
+    ];
+    for (let scale = 0; scale <= 7; scale++) {
+      const fraction = 10 ** scale - 1;
+      const dateTime = Temporal.PlainDateTime.from(`2024-02-29T23:59:59${scale ? '.' + '9'.repeat(scale) : ''}`);
+      cases.push(
+        { sql: `TIMEFROMPARTS(23,59,59,${fraction},${scale})`, type: TYPES.Time, value: dateTime.toPlainTime(), scale },
+        { sql: `DATETIME2FROMPARTS(2024,2,29,23,59,59,${fraction},${scale})`, type: TYPES.DateTime2, value: dateTime, scale },
+        { sql: `DATETIMEOFFSETFROMPARTS(2024,2,29,23,59,59,${fraction},0,-1,${scale})`, type: TYPES.DateTimeOffset, value: dateTime.toZonedDateTime('-00:01'), scale }
+      );
+    }
+    const result = await run(`DECLARE @stored TABLE(i int,v sql_variant);
+      ${cases.map(({ sql }, i) => `INSERT @stored VALUES(${i},${sql});`).join('\n')}
+      INSERT @stored VALUES(${cases.length},NULL);
+      INSERT @stored VALUES(${cases.length + 1},42);
+      INSERT @stored VALUES(${cases.length + 2},NULL);
+      SELECT v,SQL_VARIANT_PROPERTY(v,'BaseType'),SQL_VARIANT_PROPERTY(v,'Scale') FROM @stored ORDER BY i;`);
+    assert.lengthOf(result.rows, cases.length + 3);
+    for (let i = 0; i < cases.length; i++) {
+      const { type, value, scale } = cases[i];
+      const metadata = result.rowMetadata[i][0];
+      assert.strictEqual(String(result.rows[i][0]), String(value));
+      assert.strictEqual(result.rows[i][1], type.name.toLowerCase());
+      assert.strictEqual(metadata.type, TYPES.Variant);
+      assert.isUndefined(metadata.scale);
+      assert.deepEqual(metadata.variantMetadata, { type, scale });
+      if (scale !== undefined) {
+        assert.strictEqual(metadata.variantMetadata?.scale, result.rows[i][2]);
+      }
+      assert.notStrictEqual(metadata, result.columnMetadata[0][0]);
+    }
+    assert.deepEqual(result.rows.slice(cases.length).map(([value]) => value), [null, 42, null]);
+    for (const [metadata] of result.rowMetadata.slice(cases.length)) {
+      assert.strictEqual(metadata, result.columnMetadata[0][0]);
+      assert.notProperty(metadata, 'variantMetadata');
+    }
+    assert.notProperty(result.columnMetadata[0][0], 'variantMetadata');
+  });
+
+  it('retains temporal variant metadata through prepared results, including nulls', async function() {
+    const dateTime = Temporal.PlainDateTime.from('2024-02-29T12:34:56.12');
+    for (const [type, value] of [
+      [TYPES.Time, dateTime.toPlainTime()], [TYPES.DateTime2, dateTime],
+      [TYPES.DateTimeOffset, dateTime.toZonedDateTime('+05:30')]
+    ] as const) {
+      for (const scale of [2, 7]) {
+        for (const input of [value, null]) {
+          const columns = await new Promise<{ value: unknown, metadata: Metadata }[]>((resolve, reject) => {
+            const rows: { value: unknown, metadata: Metadata }[] = [];
+            const request = new Request('DECLARE @v sql_variant = @p; SELECT @v;', (error) => (error ? reject(error) : resolve(rows)));
+            request.addParameter('p', type, undefined, { scale });
+            request.once('error', reject);
+            request.once('prepared', () => connection.execute(request, { p: input }));
+            request.on('row', (columns) => rows.push(columns[0]));
+            connection.prepare(request);
+          });
+          assert.lengthOf(columns, 1);
+          assert.strictEqual(columns[0].value === null ? null : String(columns[0].value), input === null ? null : value.toString());
+          if (input === null) {
+            assert.notProperty(columns[0].metadata, 'variantMetadata');
+          } else {
+            assert.deepEqual(columns[0].metadata.variantMetadata, { type, scale });
+          }
+        }
+      }
     }
   });
 
