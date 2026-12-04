@@ -93,8 +93,8 @@ export function writeTimeOfDay(buffer: WritableTrackingBuffer, value: TemporalVa
   }
 }
 
-export type NewTemporalType = 'Date' | 'Time' | 'DateTime2';
-type NewTemporalValue = Temporal.PlainDate | Temporal.PlainTime | Temporal.PlainDateTime;
+export type NewTemporalType = 'Date' | 'Time' | 'DateTime2' | 'DateTimeOffset';
+type NewTemporalValue = Temporal.PlainDate | Temporal.PlainTime | Temporal.PlainDateTime | Temporal.ZonedDateTime;
 const FIRST_DATE = new Temporal.PlainDate(1, 1, 1);
 const LAST_DAY = 3652058;
 
@@ -103,7 +103,7 @@ export function isTemporalType(name: string): boolean {
 }
 
 export function assertNewTemporalSupport(name: string): void {
-  if (isTemporalType(name) && name !== 'Date' && name !== 'Time' && name !== 'DateTime2') {
+  if (isTemporalType(name) && name !== 'Date' && name !== 'Time' && name !== 'DateTime2' && name !== 'DateTimeOffset') {
     throw new TypeError(`${name} is not supported with useNewTypes yet.`);
   }
 }
@@ -120,6 +120,12 @@ function nanosecondsOfDay(value: Temporal.PlainTime | Temporal.PlainDateTime): n
     value.millisecond * 1e6 + value.microsecond * 1e3 + value.nanosecond;
 }
 
+function validateOffsetMinutes(minutes: number): void {
+  if (!Number.isInteger(minutes) || minutes < -840 || minutes > 840) {
+    throw new RangeError('Temporal offset must be whole minutes between -14:00 and +14:00.');
+  }
+}
+
 export function resolveNewTemporal(name: string, value: unknown, scale?: number): ParameterData<NewTemporalValue | null> {
   assertNewTemporalSupport(name);
   const resolvedScale = name === 'Date' ? undefined : validateTemporalScale(scale === undefined ? 7 : scale);
@@ -127,20 +133,34 @@ export function resolveNewTemporal(name: string, value: unknown, scale?: number)
     return name === 'Date' ? { value: null } : { value: null, scale: resolvedScale };
   }
 
-  const constructor = name === 'Date' ? Temporal.PlainDate : name === 'Time' ? Temporal.PlainTime : Temporal.PlainDateTime;
+  const constructor = name === 'Date' ? Temporal.PlainDate :
+    name === 'Time' ? Temporal.PlainTime :
+      name === 'DateTimeOffset' ? Temporal.ZonedDateTime : Temporal.PlainDateTime;
   if (!(value instanceof constructor)) {
     throw new TypeError(`${name} requires an instance of the exported Temporal.${constructor.name}, or null.`);
   }
 
-  if (value instanceof Temporal.PlainDate || value instanceof Temporal.PlainDateTime) {
-    const year = value.withCalendar('iso8601').year;
+  if (value instanceof Temporal.ZonedDateTime) {
+    if (value.timeZoneId !== 'UTC' && !/^[+-]\d{2}:\d{2}$/.test(value.timeZoneId)) {
+      throw new TypeError('DateTimeOffset requires a fixed-offset time zone, not a named zone.');
+    }
+    validateOffsetMinutes(value.offsetNanoseconds / 6e10);
+    const utcYear = value.withTimeZone('UTC').withCalendar('iso8601').year;
+    if (utcYear < 1 || utcYear > 9999) {
+      throw new RangeError('Temporal UTC date must be between 0001-01-01 and 9999-12-31.');
+    }
+  }
+
+  const local = value instanceof Temporal.ZonedDateTime ? value.toPlainDateTime() : value;
+  if (local instanceof Temporal.PlainDate || local instanceof Temporal.PlainDateTime) {
+    const year = local.withCalendar('iso8601').year;
     if (year < 1 || year > 9999) {
       throw new RangeError('Temporal date must be between 0001-01-01 and 9999-12-31.');
     }
   }
 
-  if (value instanceof Temporal.PlainTime || value instanceof Temporal.PlainDateTime) {
-    if (nanosecondsOfDay(value) % (10 ** (9 - resolvedScale!)) !== 0) {
+  if (local instanceof Temporal.PlainTime || local instanceof Temporal.PlainDateTime) {
+    if (nanosecondsOfDay(local) % (10 ** (9 - resolvedScale!)) !== 0) {
       throw new RangeError('Temporal value has more fractional precision than its scale.');
     }
   }
@@ -156,13 +176,18 @@ export function writeNewTemporal(buffer: WritableTrackingBuffer, parameter: Para
   }
 
   const timeBytes = name === 'Date' ? 0 : timeLength(scale);
-  const data = Buffer.alloc(timeBytes + (name === 'Time' ? 0 : 3));
-  if (value instanceof Temporal.PlainTime || value instanceof Temporal.PlainDateTime) {
-    data.writeUIntLE(nanosecondsOfDay(value) / (10 ** (9 - scale!)), 0, timeBytes);
+  const data = Buffer.alloc(timeBytes + (name === 'Time' ? 0 : 3) + (name === 'DateTimeOffset' ? 2 : 0));
+  // TDS carries the UTC fields followed by the signed, stored offset.
+  const fields = value instanceof Temporal.ZonedDateTime ? value.withTimeZone('UTC').toPlainDateTime() : value;
+  if (fields instanceof Temporal.PlainTime || fields instanceof Temporal.PlainDateTime) {
+    data.writeUIntLE(nanosecondsOfDay(fields) / (10 ** (9 - scale!)), 0, timeBytes);
   }
-  if (value instanceof Temporal.PlainDate || value instanceof Temporal.PlainDateTime) {
-    const date = value instanceof Temporal.PlainDateTime ? value.toPlainDate() : value;
+  if (fields instanceof Temporal.PlainDate || fields instanceof Temporal.PlainDateTime) {
+    const date = fields instanceof Temporal.PlainDateTime ? fields.toPlainDate() : fields;
     data.writeUIntLE(FIRST_DATE.until(date.withCalendar('iso8601'), { largestUnit: 'day' }).days, timeBytes, 3);
+  }
+  if (value instanceof Temporal.ZonedDateTime) {
+    data.writeInt16LE(value.offsetNanoseconds / 6e10, timeBytes + 3);
   }
 
   buffer.writeUInt8(data.length);
@@ -188,4 +213,13 @@ export function timeFromUnits(units: number, scale: number): Temporal.PlainTime 
   const second = Math.floor(nanos / 1e9);
   nanos %= 1e9;
   return new Temporal.PlainTime(hour, minute, second, Math.floor(nanos / 1e6), Math.floor(nanos / 1e3) % 1000, nanos % 1000);
+}
+
+export function dateTimeOffsetFromUTC(utc: Temporal.PlainDateTime, minutes: number, scale: number): Temporal.ZonedDateTime {
+  validateOffsetMinutes(minutes);
+  const absolute = Math.abs(minutes);
+  const zone = `${minutes < 0 ? '-' : '+'}${String(Math.floor(absolute / 60)).padStart(2, '0')}:${String(absolute % 60).padStart(2, '0')}`;
+  const value = utc.toZonedDateTime('UTC').withTimeZone(zone);
+  resolveNewTemporal('DateTimeOffset', value, scale);
+  return value;
 }
