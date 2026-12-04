@@ -353,55 +353,56 @@ describe('A token parse failure in a response', function() {
     });
   });
 
-  it('fails a canceled request whose attention acknowledgement is malformed', function(done) {
-    let signalRequestReceived!: () => void;
-    const requestReceived = new Promise<void>((resolve) => {
-      signalRequestReceived = resolve;
-    });
+  for (const malformedOriginal of [false, true]) {
+    it(`fails a canceled request whose ${malformedOriginal ? 'original response' : 'attention acknowledgement'} is malformed`, function(done) {
+      let signalRequestReceived!: () => void;
+      const requestReceived = new Promise<void>((resolve) => {
+        signalRequestReceived = resolve;
+      });
 
-    serveUntilRequest(server, async ({ messageIterator, outgoingMessageStream }) => {
+      serveUntilRequest(server, async ({ messageIterator, outgoingMessageStream }) => {
       // No response before the attention message arrives.
-      signalRequestReceived();
+        signalRequestReceived();
 
-      // ATTENTION
-      const { value: message } = await messageIterator.next();
-      assert.strictEqual(message.type, 0x06);
+        // ATTENTION
+        const { value: message } = await messageIterator.next();
+        assert.strictEqual(message.type, 0x06);
 
-      await drainMessage(message);
+        await drainMessage(message);
 
-      // The response to the canceled request, then a malformed
-      // acknowledgement message.
-      const responseMessage = new Message({ type: 0x04 });
-      responseMessage.end(buildDoneToken());
-      outgoingMessageStream.write(responseMessage);
+        // Corrupt either the drained original response or its attention ack.
+        const responseMessage = new Message({ type: 0x04 });
+        responseMessage.end(malformedOriginal ? Buffer.from([0x00]) : buildDoneToken());
+        outgoingMessageStream.write(responseMessage);
 
-      const ackMessage = new Message({ type: 0x04 });
-      ackMessage.end(Buffer.from([0x00]));
-      outgoingMessageStream.write(ackMessage);
-    }, done);
+        const ackMessage = new Message({ type: 0x04 });
+        ackMessage.end(malformedOriginal ? buildDoneToken() : Buffer.from([0x00]));
+        outgoingMessageStream.write(ackMessage);
+      }, done);
 
-    const connection = createConnection({ cancelTimeout: 0 });
+      const connection = createConnection({ cancelTimeout: 0 });
 
-    connection.on('error', () => {
+      connection.on('error', () => {
       // The parse failure is also surfaced as a connection error.
-    });
-
-    connection.connect((err) => {
-      assert.isUndefined(err);
-
-      const request = new Request('select 1', (err) => {
-        assert.instanceOf(err, Error);
-        assert.match((err as Error).message, /Unknown type/);
-
-        connection.close();
-        done();
       });
 
-      connection.execSqlBatch(request);
+      connection.connect((err) => {
+        assert.isUndefined(err);
 
-      requestReceived.then(() => {
-        request.cancel();
+        const request = new Request('select 1', (err) => {
+          assert.instanceOf(err, Error);
+          assert.match((err as Error).message, /Unknown type/);
+
+          connection.close();
+          done();
+        });
+
+        connection.execSqlBatch(request);
+
+        requestReceived.then(() => {
+          request.cancel();
+        });
       });
     });
-  });
+  }
 });
