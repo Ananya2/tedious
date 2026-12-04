@@ -764,3 +764,102 @@ readiness was checked, process-local credentials were not saved, and all owned
 containers and scratch helpers were removed. Linux/macOS clients, Azure SQL,
 immutable installed-package qualification and Prisma integration remain
 unverified. Nothing was published by this implementation.
+
+## 51034: internal installed-package evaluation
+
+**Status: evaluation candidate verified; full qualification blocked.**
+The tooling and consumption instructions are in
+[PACKAGE_QUALIFICATION.md](test/temporal-contract/PACKAGE_QUALIFICATION.md).
+This section supersedes the earlier Linux-client and installed-package gaps
+only for the exact combinations below. It does not qualify Prisma integration.
+
+### Artifact and source identity
+
+- Version: `0.0.0-internal.temporal.gae53f8803114.pad3fd1ba6bc9`.
+- File: `tedious-0.0.0-internal.temporal.gae53f8803114.pad3fd1ba6bc9.tgz`.
+- Base commit: `ae53f8803114c16ce5f69a30e5357a3a4625aa7e`.
+- Captured source/test tree: `f46b4c5f8b9b310833cc47cbf628dad511f0f1f6`.
+- Source patch SHA-256:
+  `ad3fd1ba6bc9b8a8820557501e7677bb658bc6f0d008d9f33824cf8f67964190`.
+- Source lockfile SHA-256:
+  `a2774e15124f64026403cd8732e23a0e4d4689e5f13903129d56bec65f4b80cc`.
+- Tarball SHA-256:
+  `35d41c9f8c0e06473a3f32c048cc1b0a4ea3d2783d73434257b6a27af03d24f5`.
+- Tarball SRI:
+  `sha512-zXDWwwJjAFakcY5v6Ay9397TZnY5njY9nf73Z1QuaG/fE82vp77vlpl4IWuN6MHn6Sr4YHL/K+M5VpBuJHFGdA==`.
+
+The local deliverable includes the tarball, `source.patch`, `candidate.json`
+and `qualification.json`. The latter binds the exact artifact to the installed
+consumer locks, harness hashes, platform/runtime results and limitations.
+Its SHA-256 is
+`a41c72687c263f2b82f0e78672337e7469b750e505934f6d759bb31e0cb54876`.
+Base commit alone is not the patched candidate's identity. This evidence
+appendix is maintained separately from the captured build inputs.
+
+### Evidence
+
+| Boundary | Status | Evidence |
+| --- | --- | --- |
+| Locked production dependency installation | verified | Fresh `npm ci --omit=dev --ignore-scripts`; source lock unchanged |
+| Locked full development installation | blocked | Mirror 404 for locked `npm@11.21.3`; direct registry TLS attempts also failed |
+| Existing-toolchain JS/declaration build | verified | Windows x64 Node 26.13.0; lint/type checks and two byte-identical normal build/pack runs |
+| Full source units | verified | 836 passing each on Windows Node 22.23.5, 24.22.1 and 26.13.0 |
+| Installed Windows consumers | verified | Node 22/24/26 against SQL Server 2022 and 2025: six combinations |
+| Installed Linux x64 consumer | verified | Node 24.22.1 against both servers: two combinations |
+| Installed public TypeScript declarations | verified | Strict compilation after clean Windows and Linux consumer installations |
+| Native source temporal integration | verified | Node 24, TDS 7.4: 62 cases per server, 124 total, zero failures/pending |
+| Independent review | verified | Read-only Rubber Duck review; no remaining blocking/high/medium findings |
+| macOS/arm64; Linux Node 22/26 | not started | No execution evidence |
+| Approved package distribution | not started | Local evaluation tarball only; no publication |
+
+All eight installed-consumer combinations ran against the final tarball, with
+139 counted checks per combination. These are check counts, not a claim about
+the number of individual assertions. Fresh Windows installation generated a
+consumer lock and then passed `npm ci`; Linux installed independently with
+`npm ci --offline` from the integrity-verified npm cache, not copied
+`node_modules`. Both locks match the tarball SRI, and every installed JS,
+declaration and manifest byte matches the candidate. CJS/ESM constructor
+identity, all six temporal families, omitted/false/true opt-in with both
+`useUTC` values, native Date compatibility, parameters, outputs, prepared
+execution, nulls, variant scale isolation, validation/reuse, deterministic
+active cancellation/reuse and explicit bulk refusal were exercised.
+
+SQL versions were 2022 **16.0.4305.5** and 2025 **17.0.5035.5**, both Linux
+x64 server containers. Clients used SQL-password authentication and encrypted
+localhost connections trusting the fixture certificate. Windows SQL Server
+hosting, Azure SQL, integrated/Entra authentication and production certificate
+validation remain unverified. Only task-owned containers were used and removed.
+
+The lifecycle audit reproduced a canceled-request malformed-response crash
+caused by cleanup callbacks remaining in their temporal dead zone. The
+owning connection state now initializes those callbacks before its early
+attention transition. Scripted-server regressions cover corrupt original and
+attention responses; this is synthetic malformed-wire evidence, not live SQL
+generating corrupt TDS. A focused 98-case parser/abort/temporal run passed.
+
+One earlier concurrent SQL/Node 22 unit attempt hit an existing timezone
+child-process `ETIMEDOUT`; serial full-suite retries passed without changing
+timeouts or code. An initial ad-hoc unscoped Mocha invocation loaded integration
+CI configuration requiring an absent fixture certificate; the successful
+runs used the package-defined unit selectors.
+
+### Remaining gates
+
+The explicit `--existing-toolchain` build is not a hermetic locked development
+build. Installed/locked versions differ for Babel core (7.29.13/7.29.7),
+preset-env (7.29.14/7.29.7) and ESLint (9.39.5/9.39.4). Exact pairs and all
+other measured tool versions are recorded in `candidate.json`. Same-toolchain
+repeatability does not prove cross-platform byte reproducibility. No dependency
+versions, lockfiles, installed modules or TLS verification were bypassed to
+hide the clean-install blocker.
+
+Unmodified `mssql@12.8.1` forwards the opt-in and passes reads, outputs and
+public prepared execution. Its ordinary `Request.input()` instead invokes
+Temporal's rejecting `valueOf()` before reaching Tedious; its recordsets also
+discard per-row variant metadata. Both limitations are asserted by the fixture,
+not treated as supported behavior or patched with coercion shims. General
+node-mssql/Prisma support is not qualified. Unsupported temporal bulk/TVP/Always
+Encrypted and variant parameter paths remain unchanged; Decimal stays separate.
+The qualification run itself did not commit, push, publish a registry release
+or distribute a CI artifact. Subsequent PR submission does not promote the
+local evaluation candidate to a fully qualified or published package.

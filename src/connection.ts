@@ -4013,18 +4013,6 @@ Connection.prototype.STATE = {
         };
         tokenStreamParser.on('error', onParserError);
 
-        // If the request was canceled after the request message was
-        // fully sent off, an attention message was sent to the server.
-        //
-        // We already started consuming the current message (the response
-        // to the canceled request, with all the token handlers being
-        // no-ops), and need to ensure the next message (containing the
-        // attention acknowledgement) is handled by the `SENT_ATTENTION`
-        // state.
-        if (this.request?.canceled && this.attentionSent) {
-          return this.transitionTo(this.STATE.SENT_ATTENTION);
-        }
-
         const onResume = () => {
           tokenStreamParser.resume();
         };
@@ -4033,12 +4021,6 @@ Connection.prototype.STATE = {
 
           this.request?.once('resume', onResume);
         };
-
-        this.request?.on('pause', onPause);
-
-        if (this.request instanceof Request && this.request.paused) {
-          onPause();
-        }
 
         const onCancel = () => {
           // If the request was canceled before the request message was
@@ -4088,6 +4070,18 @@ Connection.prototype.STATE = {
           }
           sqlRequest.callback(sqlRequest.error, sqlRequest.rowCount, sqlRequest.rows);
         };
+
+        // Initialize all error-cleanup handlers before this early return.
+        // The canceled response is still parsed while awaiting the attention ack.
+        if (this.request?.canceled && this.attentionSent) {
+          return this.transitionTo(this.STATE.SENT_ATTENTION);
+        }
+
+        this.request?.on('pause', onPause);
+
+        if (this.request instanceof Request && this.request.paused) {
+          onPause();
+        }
 
         tokenStreamParser.once('end', onEndOfMessage);
         this.request?.once('cancel', onCancel);

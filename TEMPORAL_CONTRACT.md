@@ -243,6 +243,9 @@ added. Invalid input is rejected before dispatch and live tests prove subsequent
 connection reuse. Malformed results use the existing parser-error/socket-error
 path, which discards the connection rather than trying to resume a corrupt
 TDS response.
+The 51034 lifecycle audit additionally covers malformed original responses
+after cancellation, not only malformed attention acknowledgements. Cleanup
+handlers are initialized before that early state transition.
 
 The live temporal suite honors `TEDIOUS_TDS_VERSION` (or the configured version,
 defaulting to 7.4) and checks the negotiated version. On 7.3.A, 7.3.B and 7.4 it
