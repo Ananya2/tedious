@@ -1,4 +1,5 @@
 import { assert } from 'chai';
+import { rejects } from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import path from 'node:path';
 import sinon from 'sinon';
@@ -14,6 +15,7 @@ import WritableTrackingBuffer from '../../src/tracking-buffer/writable-tracking-
 import RpcRequestPayload from '../../src/rpcrequest-payload';
 import DateTimeN from '../../src/data-types/datetimen';
 import { readMetadata } from '../../src/metadata-parser';
+import { ReturnValueTokenReader } from '../../src/token/returnvalue-token-parser';
 
 const options = { useNewTypes: true, useUTC: true, tdsVersion: '7_4' } as InternalConnectionOptions;
 const parserOptions = options as ParserOptions;
@@ -438,6 +440,58 @@ describe('AB#51031 exact temporal transport', function() {
     }
   });
 
+  it('rejects invalid temporal metadata equally for normal and bitmap null rows', async function() {
+    const invalidColumns = [
+      ...[TYPES.Time, TYPES.DateTime2, TYPES.DateTimeOffset].flatMap((type) =>
+        [-1, 8, 1.5, NaN, undefined].map((scale) => metadata(type, scale))),
+      ...[0, 3, 7, 9, undefined].map((dataLength) => ({ ...metadata(DateTimeN), dataLength }))
+    ];
+    for (const column of invalidColumns) {
+      for (const bytes of [Buffer.from([0xd1, 0]), Buffer.from([0xd2, 1])]) {
+        await rejects(async () => {
+          for await (const token of Parser.parseTokens(Array.from(bytes, (byte) => Buffer.from([byte])), parserOptions, [column])) {
+            assert.fail(`Invalid metadata must not produce a ${token.name} token`);
+          }
+        }, RangeError);
+
+        for await (const token of Parser.parseTokens([bytes], { ...parserOptions, useNewTypes: false }, [column])) {
+          if (!(token instanceof RowToken) && !(token instanceof NBCRowToken)) {
+            assert.fail('Expected a null row');
+          }
+          assert.isNull(token.columns[0].value);
+        }
+      }
+    }
+  });
+
+  it('refuses encrypted temporal nulls even when an NBC bitmap or PLP wrapper omits the value', async function() {
+    for (const type of [TYPES.Time, TYPES.DateTimeOffset]) {
+      for (const wrapped of [false, true]) {
+        const column: ColumnMetadata = {
+          ...metadata(wrapped ? TYPES.VarBinary : type, 7),
+          dataLength: wrapped ? 0xffff : undefined,
+          cryptoMetadata: {
+            cipherAlgorithmId: 2, normalizationRuleVersion: Buffer.from([1]), ordinal: 0, encryptionType: 1,
+            baseTypeInfo: metadata(type, 7)
+          }
+        };
+        const output = new ReturnValueTokenReader();
+        output.header = { paramOrdinal: 0, paramName: 'p', metadata: column };
+        assert.throws(() => output.read(new Parser(parserOptions)), TypeError, 'Encrypted temporal');
+        for (const bytes of [
+          wrapped ? Buffer.from([0xd1, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff]) : Buffer.from([0xd1, 0]),
+          Buffer.from([0xd2, 1])
+        ]) {
+          await rejects(async () => {
+            for await (const token of Parser.parseTokens(Array.from(bytes, (byte) => Buffer.from([byte])), parserOptions, [column])) {
+              assert.fail(`Encrypted temporal metadata must not produce a ${token.name} token`);
+            }
+          }, { name: 'TypeError', message: /Encrypted temporal/ });
+        }
+      }
+    }
+  });
+
   it('rejects an invalid parameter before starting the request or consuming an earlier streamed value', async function() {
     const connection = new Connection({ server: 'unused', options: { useNewTypes: true } });
     const makeRequest = sinon.spy(connection, 'makeRequest');
@@ -513,6 +567,50 @@ describe('AB#51031 exact temporal transport', function() {
             connection.execute(request);
           }
         });
+      } finally {
+        connection.close();
+      }
+    }
+  });
+
+  it('rejects temporal inputs on every pre-7.3A protocol before ordinary, prepared or procedure dispatch', async function() {
+    const dateTime = Temporal.PlainDateTime.from('2024-02-29T12:34:56');
+    const cases = [
+      [TYPES.Date, dateTime.toPlainDate()], [TYPES.Time, dateTime.toPlainTime()],
+      [TYPES.DateTime2, dateTime], [TYPES.DateTimeOffset, dateTime.toZonedDateTime('+05:30')],
+      [TYPES.DateTime, dateTime], [TYPES.SmallDateTime, dateTime]
+    ] as const;
+    for (const tdsVersion of ['7_1', '7_2']) {
+      const connection = new Connection({ server: 'unused', options: { useNewTypes: true, tdsVersion } });
+      const makeRequest = sinon.spy(connection, 'makeRequest');
+      try {
+        for (const [type, input] of cases) {
+          for (const value of [null, input]) {
+            assert.throws(() => encode(type, value, undefined, { ...options, tdsVersion }), TypeError, 'TDS 7.3.A');
+            for (const method of ['execSql', 'prepare', 'execute', 'callProcedure'] as const) {
+              let failure: Error | null | undefined;
+              let errors = 0;
+              let callbacks = 0;
+              const request = new Request('SELECT @p', (error) => { failure = error; callbacks++; });
+              request.on('error', (error) => { failure = error; errors++; });
+              request.addParameter('p', type, value);
+              if (method === 'execute') {
+                connection.execute(request, { p: value });
+              } else {
+                connection[method](request);
+              }
+              await new Promise<void>((resolve) => setImmediate(resolve));
+              assert.instanceOf(failure, method === 'prepare' || method === 'execute' ? InputError : RequestError);
+              assert.instanceOf(failure?.cause, TypeError);
+              assert.include((failure?.cause as Error).message, 'TDS 7.3.A');
+              assert.include(failure!.message, "'p'");
+              assert.strictEqual(errors, method === 'prepare' ? 1 : 0);
+              assert.strictEqual(callbacks, method === 'prepare' ? 0 : 1);
+              assert.isFalse(makeRequest.called);
+              assert.isUndefined(request.connection);
+            }
+          }
+        }
       } finally {
         connection.close();
       }

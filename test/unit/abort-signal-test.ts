@@ -2,7 +2,7 @@ import { assert } from 'chai';
 import { getEventListeners } from 'events';
 import * as net from 'net';
 
-import { Connection, Request, RequestError, TYPES } from '../../src/tedious';
+import { Connection, Request, RequestError, InputError, Temporal, TYPES } from '../../src/tedious';
 import { abortOnSignal } from '../../src/execution-options';
 import IncomingMessageStream from '../../src/incoming-message-stream';
 import OutgoingMessageStream from '../../src/outgoing-message-stream';
@@ -339,7 +339,7 @@ describe('Executing a request with an abort signal', function() {
       });
     }
 
-    function connect(options: { requestTimeout?: number } = {}) {
+    function connect(options: { requestTimeout?: number, useNewTypes?: boolean } = {}) {
       return new Connection({
         server: (server.address() as net.AddressInfo).address,
         options: {
@@ -441,6 +441,106 @@ describe('Executing a request with an abort signal', function() {
         done(failure);
       });
     });
+
+    for (const completion of ['success', 'abort', 'already aborted'] as const) {
+      it(`does not let invalid prepare metadata affect an active request's ${completion}`, function(done) {
+        const controller = new AbortController();
+        const rejectedController = new AbortController();
+        const reason = new Error('cancel active execution');
+        let connection!: Connection;
+        let request!: Request;
+        let failure: Error | undefined;
+        let callbacks = 0;
+        let completions = 0;
+
+        serve(async ({ expectMessage, respond }) => {
+          await expectMessage(0x03);
+          if (completion === 'already aborted') {
+            controller.abort(reason);
+          }
+          const callback = request.callback;
+          const activeError = request.error;
+          request.parameters[0].scale = 8;
+          let synchronous = true;
+          const rejected = new Promise<void>((resolve, reject) => {
+            request.once('error', (error) => {
+              try {
+                assert.isFalse(synchronous);
+                assert.instanceOf(error, InputError);
+                assert.instanceOf(error.cause, RangeError);
+                resolve();
+              } catch (error) {
+                reject(error);
+              }
+            });
+          });
+          connection.prepare(request, { signal: rejectedController.signal });
+          synchronous = false;
+          await rejected;
+
+          assert.strictEqual(callbacks, 0);
+          assert.strictEqual(completions, 0);
+          assert.strictEqual(request.callback, callback);
+          assert.strictEqual(request.error, activeError);
+          assert.isFalse(request.preparing);
+          assert.strictEqual(request.canceled, completion === 'already aborted');
+          assert.lengthOf(getEventListeners(rejectedController.signal, 'abort'), 0);
+          assert.lengthOf(getEventListeners(controller.signal, 'abort'), completion === 'already aborted' ? 0 : 1);
+          rejectedController.abort();
+          assert.strictEqual(request.canceled, completion === 'already aborted');
+
+          if (completion !== 'success') {
+            controller.abort(reason);
+            await expectMessage(0x06);
+            respond(buildDoneToken(0x0000));
+            respond(buildDoneToken(0x0020));
+          } else {
+            respond(buildDoneToken(0x0000));
+          }
+
+          await expectMessage(0x01);
+          respond(buildDoneToken(0x0000));
+        }, (error) => {
+          failure = error;
+          connection.close();
+        });
+
+        connection = connect({ useNewTypes: true });
+        connection.connect((error) => {
+          if (error) {
+            return done(error);
+          }
+          request = new Request('SELECT @p', (error) => {
+            callbacks++;
+            try {
+              assert.strictEqual(callbacks, 1);
+              if (completion === 'success') {
+                assert.isUndefined(error);
+              } else {
+                assertAbortError(error, reason);
+              }
+              assert.lengthOf(getEventListeners(controller.signal, 'abort'), 0);
+              connection.execSqlBatch(new Request('SELECT 1', (error) => {
+                try {
+                  assert.isUndefined(error);
+                  assert.strictEqual(completions, 1);
+                } catch (error) {
+                  failure ??= error as Error;
+                }
+                connection.close();
+              }));
+            } catch (error) {
+              failure ??= error as Error;
+              connection.close();
+            }
+          });
+          request.on('requestCompleted', () => completions++);
+          request.addParameter('p', TYPES.Time, Temporal.PlainTime.from('12:34:56'), { scale: 7 });
+          connection.execSql(request, { signal: controller.signal });
+        });
+        connection.on('end', () => done(failure));
+      });
+    }
 
     // Execute the request again while it is in progress, in a way that is
     // rejected, and check that the execution in progress is still canceled
