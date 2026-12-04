@@ -12,6 +12,8 @@ import { type ColumnMetadata } from '../../src/token/colmetadata-token-parser';
 import { readValue } from '../../src/value-parser';
 import WritableTrackingBuffer from '../../src/tracking-buffer/writable-tracking-buffer';
 import RpcRequestPayload from '../../src/rpcrequest-payload';
+import DateTimeN from '../../src/data-types/datetimen';
+import { readMetadata } from '../../src/metadata-parser';
 
 const options = { useNewTypes: true, useUTC: true, tdsVersion: '7_4' } as InternalConnectionOptions;
 const parserOptions = options as ParserOptions;
@@ -517,11 +519,7 @@ describe('AB#51031 exact temporal transport', function() {
     }
   });
 
-  it('refuses unqualified temporal types, encryption, bulk and streamed TVPs before effects', function() {
-    for (const type of [TYPES.DateTime, TYPES.SmallDateTime]) {
-      assert.throws(() => encode(type, null), TypeError, 'not supported');
-      assert.throws(() => readValue(Buffer.from([0]), 0, metadata(type), parserOptions), TypeError, 'not supported');
-    }
+  it('refuses encryption, bulk and streamed temporal TVPs before effects', function() {
     assert.throws(() => resolveParameter({
       name: 'encrypted', type: TYPES.Date, value: null, output: false, forceEncrypt: true
     }, undefined, options), TypeError, 'Encrypted');
@@ -582,6 +580,19 @@ describe('AB#51031 exact temporal transport', function() {
             result.push([decoded.toString(), writer.data.toString('hex')]);
           }
         }
+        const legacy = [];
+        for (const useUTC of [true, false]) {
+          for (const type of [TYPES.DateTime, TYPES.SmallDateTime]) {
+            for (const text of ['2024-03-10T02:30:45', '2024-11-03T01:30:29.999']) {
+              const options = { useNewTypes: true, useUTC, tdsVersion: '7_4' };
+              const parameter = resolveParameter({ name: 'p', type, value: Temporal.PlainDateTime.from(text), output: false }, undefined, options);
+              const writer = new Writer();
+              type.writeValue(writer, parameter.data, options);
+              const decoded = readValue(writer.data.subarray(1), 0, { type }, options).value;
+              legacy.push([decoded.toString(), writer.data.toString('hex')]);
+            }
+          }
+        }
         for (const zone of ['UTC', '+05:30', '-07:00', '+14:00', '-14:00']) {
           for (let scale = 0; scale <= 7; scale++) {
             const text = '2024-03-10T02:30:00' + (scale ? '.' + '1234567'.slice(0, scale) : '');
@@ -600,7 +611,7 @@ describe('AB#51031 exact temporal transport', function() {
             }
           }
         }
-        process.stdout.write(JSON.stringify(result));
+        process.stdout.write(JSON.stringify({ modern: result, legacy }));
       `;
       const result = spawnSync(process.execPath, ['-r', './test/setup.js', '-e', script], {
         cwd: path.resolve(__dirname, '..', '..'), env: { ...process.env, TZ: tz }, encoding: 'utf8', timeout: 60000
@@ -608,13 +619,308 @@ describe('AB#51031 exact temporal transport', function() {
       assert.isUndefined(result.error, result.error?.message);
       assert.isNull(result.signal);
       assert.strictEqual(result.status, 0, result.stderr);
-      const actual: string[][] = JSON.parse(result.stdout);
+      const { modern: actual, legacy }: { modern: string[][], legacy: string[][] } = JSON.parse(result.stdout);
       assert.deepEqual(actual[0], actual[2]);
       assert.deepEqual(actual[1], actual[3]);
       assert.strictEqual(actual[0][0], '2024-03-10T02:30:00.1234567');
       assert.strictEqual(actual[1][0], '2024-11-03T01:30:00.7654321');
       assert.strictEqual(actual[0][1], '0887da7df4148a460b');
       assert.strictEqual(actual[1][1], '08b1671b930c78470b');
+      assert.deepEqual(legacy.slice(0, 4), legacy.slice(4));
+      assert.deepEqual(legacy.slice(0, 4).map(([text]) => text), [
+        '2024-03-10T02:30:45', '2024-11-03T01:30:30',
+        '2024-03-10T02:31:00', '2024-11-03T01:31:00'
+      ]);
+      assert.deepEqual(legacy.slice(0, 4).map(([, hex]) => hex), [
+        '082fb100009c672900', '081db2000048db1800', '042fb19700', '041db25b00'
+      ]);
     });
+
   }
+});
+
+describe('AB#51033 native legacy temporal transport', function() {
+  function wire(type: DataType, days: number, units: number): Buffer {
+    const data = Buffer.alloc(type === TYPES.DateTime ? 9 : 5);
+    data[0] = data.length - 1;
+    if (type === TYPES.DateTime) {
+      data.writeInt32LE(days, 1);
+      data.writeUInt32LE(units, 5);
+    } else {
+      data.writeUInt16LE(days, 1);
+      data.writeUInt16LE(units, 3);
+    }
+    return data;
+  }
+
+  function nullableMetadata(type: DataType): ColumnMetadata {
+    return { ...metadata(DateTimeN), dataLength: type === TYPES.DateTime ? 8 : 4 };
+  }
+
+  it('preserves every one of 300 subsecond ticks over signed days, leap day, times and extrema', function() {
+    this.timeout(30000);
+    for (const [days, date] of [
+      [-53690, '1753-01-01'], [-1, '1899-12-31'], [0, '1900-01-01'],
+      [45349, '2024-02-29'], [2958463, '9999-12-31']
+    ] as const) {
+      for (const [base, time] of [[0, [0, 0, 0]], [13588800, [12, 34, 56]], [25919700, [23, 59, 59]]] as const) {
+        for (let tick = 0; tick < 300; tick++) {
+          const bytes = wire(TYPES.DateTime, days, base + tick);
+          const result = readValue(bytes.subarray(1), 0, metadata(TYPES.DateTime), parserOptions);
+          const value = result.value;
+          if (!(value instanceof Temporal.PlainDateTime)) {
+            assert.fail('Expected PlainDateTime');
+          }
+          assert.strictEqual(value.toPlainDate().toString(), date);
+          assert.strictEqual(value.hour, time[0]);
+          assert.strictEqual(value.minute, time[1]);
+          assert.strictEqual(value.second, time[2]);
+          assert.strictEqual(value.microsecond, 0);
+          assert.strictEqual(value.nanosecond, 0);
+          assert.strictEqual(result.offset, 8);
+          assert.deepEqual(encode(TYPES.DateTime, value), bytes);
+          assert.strictEqual(String(readValue(bytes, 0, nullableMetadata(TYPES.DateTime), parserOptions).value), value.toString());
+        }
+      }
+    }
+    assert.strictEqual(String(readValue(wire(TYPES.DateTime, 0, 1).subarray(1), 0, metadata(TYPES.DateTime), parserOptions).value), '1900-01-01T00:00:00.003');
+    assert.strictEqual(String(readValue(wire(TYPES.DateTime, 0, 2).subarray(1), 0, metadata(TYPES.DateTime), parserOptions).value), '1900-01-01T00:00:00.007');
+  });
+
+  it('rounds datetime milliseconds to native ticks, carrying seconds and days before range checks', function() {
+    for (const [ms, ticks] of [
+      [0, 0], [1, 0], [2, 1], [3, 1], [4, 1], [5, 2], [6, 2], [7, 2],
+      [8, 2], [9, 3], [995, 299], [997, 299], [998, 299], [999, 300]
+    ]) {
+      const value = new Temporal.PlainDateTime(2024, 1, 1, 12, 0, 0, ms);
+      assert.deepEqual(encode(TYPES.DateTime, value), wire(TYPES.DateTime, 45290, 12960000 + ticks));
+    }
+    for (const [input, days, ticks] of [
+      ['1752-12-31T23:59:59.999', -53690, 0],
+      ['2024-02-29T23:59:59.999', 45350, 0],
+      ['9999-12-31T23:59:59.998', 2958463, 25919999]
+    ] as const) {
+      assert.deepEqual(encode(TYPES.DateTime, Temporal.PlainDateTime.from(input)), wire(TYPES.DateTime, days, ticks));
+    }
+  });
+
+  it('rounds smalldatetime at 29.998/29.999 and 45 seconds with minute, midnight and range carry', function() {
+    for (const [input, expected, days, minutes] of [
+      ['2024-01-01T12:00:29.998', '2024-01-01T12:00:00', 45290, 720],
+      ['2024-01-01T12:00:29.999', '2024-01-01T12:01:00', 45290, 721],
+      ['2024-01-01T12:00:45', '2024-01-01T12:01:00', 45290, 721],
+      ['2024-02-29T23:59:29.999', '2024-03-01T00:00:00', 45350, 0],
+      ['1899-12-31T23:59:29.999', '1900-01-01T00:00:00', 0, 0],
+      ['2079-06-06T23:59:29.998', '2079-06-06T23:59:00', 65535, 1439]
+    ] as const) {
+      const bytes = encode(TYPES.SmallDateTime, Temporal.PlainDateTime.from(input));
+      assert.deepEqual(bytes, wire(TYPES.SmallDateTime, days, minutes));
+      const result = readValue(bytes, 0, nullableMetadata(TYPES.SmallDateTime), parserOptions);
+      assert.strictEqual(String(result.value), expected);
+      assert.deepEqual(encode(TYPES.SmallDateTime, result.value), bytes);
+      assert.strictEqual(result.offset, bytes.length);
+    }
+  });
+
+  it('rejects rounded range overflow and finer fractions before even a direct writer emits bytes', function() {
+    for (const [type, texts] of [
+      [TYPES.DateTime, ['1752-12-31T23:59:59.998', '9999-12-31T23:59:59.999', '+010000-01-01T00:00']],
+      [TYPES.SmallDateTime, ['1899-12-31T23:59:29.998', '2079-06-06T23:59:29.999', '2079-06-07T00:00']]
+    ] as const) {
+      for (const text of [...texts, '2024-01-01T00:00:00.000001', '2024-01-01T00:00:00.000000001']) {
+        const value = Temporal.PlainDateTime.from(text);
+        assert.throws(() => encode(type, value), RangeError);
+        const buffer = new WritableTrackingBuffer();
+        assert.throws(() => type.writeValue(buffer, { value }, options), RangeError);
+        assert.lengthOf(buffer.data, 0);
+      }
+    }
+  });
+
+  it('accepts explicit nulls and ISO-equivalent calendars, but refuses coercion and wrong classes', function() {
+    const value = Temporal.PlainDateTime.from('2024-02-29T12:00:00');
+    for (const type of [TYPES.DateTime, TYPES.SmallDateTime]) {
+      assert.deepEqual(encode(type, null), Buffer.from([0]));
+      assert.isNull(readValue(Buffer.from([0]), 0, nullableMetadata(type), parserOptions).value);
+      assert.deepEqual(encode(type, value.withCalendar('hebrew')), encode(type, value));
+      for (const input of [undefined, '2024-02-29T12:00:00', new Date(), {}, value.toPlainDate(), value.toPlainTime(), Temporal.Instant.fromEpochMilliseconds(0)]) {
+        assert.throws(() => encode(type, input), TypeError);
+      }
+    }
+    assert.throws(() => encode(DateTimeN, null), TypeError, 'parameter type');
+  });
+
+  it('rejects impossible nullable metadata, mismatched lengths and native day/time fields', function() {
+    for (const dataLength of [0, 3, 7, 9, undefined]) {
+      assert.throws(() => readValue(Buffer.from([0]), 0, { ...metadata(DateTimeN), dataLength }, parserOptions), RangeError, 'metadata');
+      if (dataLength !== undefined) {
+        const header = Buffer.concat([Buffer.alloc(6), Buffer.from([DateTimeN.id, dataLength])]);
+        assert.throws(() => readMetadata(header, 0, parserOptions), RangeError, 'metadata');
+        assert.strictEqual(readMetadata(header, 0, { ...parserOptions, useNewTypes: false }).value.dataLength, dataLength);
+      }
+    }
+    for (const [declaredType, valueType] of [[TYPES.DateTime, TYPES.SmallDateTime], [TYPES.SmallDateTime, TYPES.DateTime]]) {
+      assert.throws(() => readValue(wire(valueType, 0, 0), 0, nullableMetadata(declaredType), parserOptions), RangeError, 'length');
+    }
+    for (const [type, bytes] of [
+      [TYPES.DateTime, wire(TYPES.DateTime, -53691, 0)],
+      [TYPES.DateTime, wire(TYPES.DateTime, 2958464, 0)],
+      [TYPES.DateTime, wire(TYPES.DateTime, 0, 25920000)],
+      [TYPES.DateTime, wire(TYPES.DateTime, 0, 0xffffffff)],
+      [TYPES.SmallDateTime, wire(TYPES.SmallDateTime, 0, 1440)],
+      [TYPES.SmallDateTime, wire(TYPES.SmallDateTime, 65535, 65535)]
+    ] as const) {
+      assert.throws(() => readValue(bytes.subarray(1), 0, metadata(type), parserOptions), RangeError);
+      assert.throws(() => readValue(bytes, 0, nullableMetadata(type), parserOptions), RangeError);
+    }
+  });
+
+  it('decodes fixed sql_variant subtypes and refuses properties, wrong lengths and nullable base types', function() {
+    for (const type of [TYPES.DateTime, TYPES.SmallDateTime]) {
+      const bytes = encode(type, Temporal.PlainDateTime.from('2024-02-29T12:00:00'));
+      const wrapped = variant(type, bytes);
+      const value = readValue(wrapped, 0, metadata(TYPES.Variant), parserOptions);
+      assert.strictEqual(String(value.value), '2024-02-29T12:00:00');
+      assert.strictEqual(value.offset, wrapped.length);
+      const properties = Buffer.from(wrapped);
+      properties[5] = 1;
+      assert.throws(() => readValue(properties, 0, metadata(TYPES.Variant), parserOptions), RangeError, 'variant');
+      const length = Buffer.from(wrapped);
+      length.writeUInt32LE(wrapped.readUInt32LE(0) - 1);
+      assert.throws(() => readValue(length, 0, metadata(TYPES.Variant), parserOptions), RangeError, 'variant');
+    }
+    assert.throws(() => readValue(variant(DateTimeN, wire(TYPES.DateTime, 0, 0)), 0, metadata(TYPES.Variant), parserOptions), RangeError, 'base type');
+  });
+
+  it('handles byte-fragmented fixed/nullable rows, NBC rows, output values and nulls', async function() {
+    for (const type of [TYPES.DateTime, TYPES.SmallDateTime]) {
+      const value = Temporal.PlainDateTime.from(type === TYPES.DateTime ? '9999-12-31T23:59:59.997' : '2079-06-06T23:59');
+      const bytes = encode(type, value);
+      for (const column of [metadata(type), nullableMetadata(type)]) {
+        for (const marker of [0xd1, 0xd2]) {
+          const body = column.type === DateTimeN ? bytes : bytes.subarray(1);
+          const data = Buffer.concat([Buffer.from(marker === 0xd1 ? [marker] : [marker, 0]), body]);
+          const tokens = [];
+          for await (const token of Parser.parseTokens(Array.from(data, (byte) => Buffer.from([byte])), parserOptions, [column])) {
+            tokens.push(token);
+          }
+          assert.lengthOf(tokens, 1);
+          const token = tokens[0];
+          if (!(token instanceof RowToken) && !(token instanceof NBCRowToken)) {
+            assert.fail('Expected row token');
+          }
+          assert.strictEqual(String(token.columns[0].value), value.toString());
+        }
+      }
+      for (const nullValue of [false, true]) {
+        const output = new WritableTrackingBuffer();
+        output.writeUInt8(0xac);
+        output.writeUInt16LE(0);
+        output.writeBVarchar('@p', 'ucs2');
+        output.writeUInt8(1);
+        output.writeUInt32LE(0);
+        output.writeUInt16LE(0);
+        type.writeTypeInfo(output, { value }, options);
+        output.writeBuffer(nullValue ? Buffer.from([0]) : bytes);
+        const tokens = [];
+        for await (const token of Parser.parseTokens(Array.from(output.data, (byte) => Buffer.from([byte])), parserOptions)) {
+          tokens.push(token);
+        }
+        assert.lengthOf(tokens, 1);
+        const token = tokens[0];
+        if (!(token instanceof ReturnValueToken)) {
+          assert.fail('Expected output token');
+        }
+        assert.strictEqual(token.paramName, 'p');
+        assert.strictEqual(token.value === null ? null : String(token.value), nullValue ? null : value.toString());
+      }
+      for (const data of [Buffer.from([0xd1, 0]), Buffer.from([0xd2, 1])]) {
+        const tokens = [];
+        for await (const token of Parser.parseTokens(Array.from(data, (byte) => Buffer.from([byte])), parserOptions, [nullableMetadata(type)])) {
+          tokens.push(token);
+        }
+        const token = tokens[0];
+        if (!(token instanceof RowToken) && !(token instanceof NBCRowToken)) {
+          assert.fail('Expected null row token');
+        }
+        assert.isNull(token.columns[0].value);
+      }
+    }
+  });
+
+  it('retains existing false/omitted Date coercion, smalldatetime truncation and Date results', function() {
+    for (const useNewTypes of [undefined, false]) {
+      const config = { ...options, useNewTypes } as InternalConnectionOptions;
+      for (const type of [TYPES.DateTime, TYPES.SmallDateTime]) {
+        const bytes = encode(type, '2024-01-01T12:00:45.999Z', undefined, config);
+        const value = readValue(bytes, 0, nullableMetadata(type), config).value;
+        assert.instanceOf(value, Date);
+        assert.strictEqual(String(readValue(bytes.subarray(1), 0, metadata(type), config).value), String(value));
+        assert.deepEqual(encode(type, undefined, undefined, config), Buffer.from([0]));
+        if (type === TYPES.SmallDateTime) {
+          assert.strictEqual(bytes.readUInt16LE(3), 720);
+        }
+      }
+    }
+  });
+
+  it('preflights normal/prepared legacy failures before request or stream effects with named causes', async function() {
+    for (const type of [TYPES.DateTime, TYPES.SmallDateTime]) {
+      for (const prepared of [false, true]) {
+        const connection = new Connection({ server: 'unused', options: { useNewTypes: true } });
+        const makeRequest = sinon.spy(connection, 'makeRequest');
+        let pulled = false;
+        const source = { async *[Symbol.asyncIterator]() { pulled = true; yield 'unused'; } };
+        const bad = Temporal.PlainDateTime.from(type === TYPES.DateTime ? '9999-12-31T23:59:59.999' : '2079-06-06T23:59:29.999');
+        try {
+          await new Promise<void>((resolve, reject) => {
+            const request = new Request('SELECT @badLegacy', (error) => {
+              try {
+                assert.instanceOf(error, prepared ? InputError : RequestError);
+                assert.include(error!.message, 'badLegacy');
+                assert.instanceOf(error!.cause, RangeError);
+                assert.isFalse(makeRequest.called);
+                assert.isFalse(pulled);
+                resolve();
+              } catch (error) {
+                reject(error);
+              }
+            });
+            request.addParameter('large', TYPES.NVarChar, source);
+            request.addParameter('badLegacy', type, bad);
+            if (prepared) {
+              request.handle = 1;
+              connection.execute(request, { large: source, badLegacy: bad });
+            } else {
+              connection.execSql(request);
+            }
+          });
+        } finally {
+          connection.close();
+        }
+      }
+    }
+  });
+
+  it('retains encryption, protocol, bulk and streamed TVP gates for both legacy types', function() {
+    const connection = new Connection({ server: 'unused', options: { useNewTypes: true } });
+    try {
+      for (const type of [TYPES.DateTime, TYPES.SmallDateTime]) {
+        assert.throws(() => resolveParameter({ name: 'p', type, value: null, output: false, forceEncrypt: true }, undefined, options), TypeError, 'Encrypted');
+        assert.throws(() => encode(type, null, undefined, { ...options, tdsVersion: '7_2' }), TypeError, 'TDS');
+        let pulled = false;
+        const rows = { async *[Symbol.asyncIterator]() { pulled = true; yield [null]; } };
+        assert.throws(() => resolveParameter({
+          name: 'p', type: TYPES.TVP, output: false,
+          value: { name: 'T', columns: [{ name: 'd', type }], rows }
+        }, undefined, options), TypeError, 'TVP');
+        assert.isFalse(pulled);
+        const bulk = connection.newBulkLoad('#unused', () => {});
+        assert.throws(() => bulk.addColumn('d', type, {}), TypeError, 'bulk');
+        assert.isEmpty(bulk.columns);
+      }
+    } finally {
+      connection.close();
+    }
+  });
 });

@@ -865,9 +865,11 @@ export interface ConnectionOptions {
   useUTC?: boolean;
 
   /**
-   * Enables the new datatype representations. Currently, `date`, `time` and
-   * `datetime2` and `datetimeoffset` use the exported Temporal implementation, independently of
-   * `useUTC`. Other datatype migrations are not implied by this option.
+   * Enables the new datatype representations. `date`, `time`, `datetime2`,
+   * `datetimeoffset`, `datetime` and `smalldatetime` use the exported Temporal implementation,
+   * independently of `useUTC`. Legacy inputs must be millisecond-aligned and
+   * use native SQL tick/minute rounding. Other datatype migrations are not
+   * implied by this option.
    *
    * (default: `false`).
    */

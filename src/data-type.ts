@@ -42,7 +42,7 @@ import { type CryptoMetadata } from './always-encrypted/types';
 import { type InternalConnectionOptions } from './connection';
 import { Collation } from './collation';
 import WritableTrackingBuffer from './tracking-buffer/writable-tracking-buffer';
-import { assertNewTemporalSupport, isTemporalType, resolveNewTemporal } from './data-types/temporal';
+import { isTemporalType, resolveNewTemporal } from './data-types/temporal';
 
 export interface Parameter {
   type: DataType;
@@ -140,7 +140,6 @@ export function resolveParameter(parameter: Parameter, collation: Collation | un
   const type = parameter.type;
 
   if (options.useNewTypes && isTemporalType(type.name)) {
-    assertNewTemporalSupport(type.name);
     if (options.tdsVersion < '7_3_A') {
       throw new TypeError('Exact temporal parameters require TDS 7.3.A or later.');
     }

@@ -163,6 +163,10 @@ function readMetadata(buf: Buffer, offset: number, options: ParserOptions): Resu
       let dataLength;
       ({ offset, value: dataLength } = readUInt8(buf, offset));
 
+      if (options.useNewTypes && type.name === 'DateTimeN' && dataLength !== 4 && dataLength !== 8) {
+        throw new RangeError('Invalid DateTimeN metadata length.');
+      }
+
       return new Result({
         userType: userType,
         flags: flags,

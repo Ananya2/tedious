@@ -94,18 +94,14 @@ export function writeTimeOfDay(buffer: WritableTrackingBuffer, value: TemporalVa
 }
 
 export type NewTemporalType = 'Date' | 'Time' | 'DateTime2' | 'DateTimeOffset';
+export type LegacyTemporalType = 'DateTime' | 'SmallDateTime';
 type NewTemporalValue = Temporal.PlainDate | Temporal.PlainTime | Temporal.PlainDateTime | Temporal.ZonedDateTime;
 const FIRST_DATE = new Temporal.PlainDate(1, 1, 1);
 const LAST_DAY = 3652058;
+const LEGACY_EPOCH = new Temporal.PlainDate(1900, 1, 1);
 
 export function isTemporalType(name: string): boolean {
   return ['Date', 'Time', 'DateTime2', 'DateTimeOffset', 'DateTime', 'SmallDateTime', 'DateTimeN'].includes(name);
-}
-
-export function assertNewTemporalSupport(name: string): void {
-  if (isTemporalType(name) && name !== 'Date' && name !== 'Time' && name !== 'DateTime2' && name !== 'DateTimeOffset') {
-    throw new TypeError(`${name} is not supported with useNewTypes yet.`);
-  }
 }
 
 export function validateTemporalScale(scale: unknown): number {
@@ -127,7 +123,13 @@ function validateOffsetMinutes(minutes: number): void {
 }
 
 export function resolveNewTemporal(name: string, value: unknown, scale?: number): ParameterData<NewTemporalValue | null> {
-  assertNewTemporalSupport(name);
+  if (name === 'DateTimeN') {
+    throw new TypeError('DateTimeN is a result metadata type, not a supported temporal parameter type.');
+  }
+  if (name === 'DateTime' || name === 'SmallDateTime') {
+    const parts = legacyTemporalParts(name, value);
+    return { value: parts === null ? null : parts.value };
+  }
   const resolvedScale = name === 'Date' ? undefined : validateTemporalScale(scale === undefined ? 7 : scale);
   if (value === null) {
     return name === 'Date' ? { value: null } : { value: null, scale: resolvedScale };
@@ -166,6 +168,63 @@ export function resolveNewTemporal(name: string, value: unknown, scale?: number)
   }
 
   return name === 'Date' ? { value } : { value, scale: resolvedScale };
+}
+
+function legacyTemporalParts(name: LegacyTemporalType, value: unknown) {
+  if (value === null) {
+    return null;
+  }
+  if (!(value instanceof Temporal.PlainDateTime)) {
+    throw new TypeError(`${name} requires an instance of the exported Temporal.PlainDateTime, or null.`);
+  }
+  if (value.microsecond !== 0 || value.nanosecond !== 0) {
+    throw new RangeError(`${name} requires millisecond-aligned input.`);
+  }
+
+  let days = LEGACY_EPOCH.until(value.toPlainDate().withCalendar('iso8601'), { largestUnit: 'day' }).days;
+  const ticks = Math.floor((nanosecondsOfDay(value) / 1e6 * 3 + 5) / 10);
+  // Native smalldatetime conversion rounds datetime ticks to the nearest minute.
+  let units = name === 'DateTime' ? ticks : Math.floor((ticks + 9000) / 18000);
+  const unitsPerDay = name === 'DateTime' ? 25920000 : 1440;
+  if (units === unitsPerDay) {
+    days++;
+    units = 0;
+  }
+  validateLegacyDays(name, days);
+  return { value, days, units };
+}
+
+function validateLegacyDays(name: LegacyTemporalType, days: number): void {
+  if (days < (name === 'DateTime' ? -53690 : 0) || days > (name === 'DateTime' ? 2958463 : 65535)) {
+    throw new RangeError(`${name} is out of range after rounding.`);
+  }
+}
+
+export function writeLegacyTemporal(buffer: WritableTrackingBuffer, parameter: ParameterData, name: LegacyTemporalType): void {
+  const parts = legacyTemporalParts(name, parameter.value);
+  if (parts === null) {
+    buffer.writeUInt8(0);
+    return;
+  }
+  if (name === 'DateTime') {
+    buffer.writeUInt8(8);
+    buffer.writeInt32LE(parts.days);
+    buffer.writeUInt32LE(parts.units);
+  } else {
+    buffer.writeUInt8(4);
+    buffer.writeUInt16LE(parts.days);
+    buffer.writeUInt16LE(parts.units);
+  }
+}
+
+export function legacyDateTimeFromUnits(name: LegacyTemporalType, days: number, units: number): Temporal.PlainDateTime {
+  validateLegacyDays(name, days);
+  if (units >= (name === 'DateTime' ? 25920000 : 1440)) {
+    throw new RangeError(`Invalid ${name} time of day.`);
+  }
+  // These are SQL's display labels, not exact decimal representations of 1/300 s.
+  const milliseconds = name === 'DateTime' ? Math.floor((units * 10 + 1) / 3) : units * 60000;
+  return LEGACY_EPOCH.add({ days }).toPlainDateTime(timeFromUnits(milliseconds, 3));
 }
 
 export function writeNewTemporal(buffer: WritableTrackingBuffer, parameter: ParameterData, name: NewTemporalType): void {
