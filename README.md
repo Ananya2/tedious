@@ -95,11 +95,12 @@ validation in this mode. See the
 ## Documentation
 More documentation and code samples are available at [tediousjs.github.io/tedious/](https://tediousjs.github.io/tedious/)
 
-This fork provides an opt-in `options.useNewTypes` API for exact `date`, `time`
-and `datetime2` parameters and results, using the exported `Temporal` namespace.
+This fork provides an opt-in `options.useNewTypes` API for exact `date`, `time`,
+`datetime2` and offset-preserving `datetimeoffset` parameters and results, using
+the exported `Temporal` namespace.
 It defaults to `false`; existing `Date` behavior is unchanged. See the
 [exact datatype contract](TEMPORAL_CONTRACT.md) for usage, supported paths and
-the remaining offset/legacy implementation gates. This is not yet a published
+the remaining legacy implementation gates. This is not yet a published
 upstream Tedious feature.
 
 <a name="name"></a>
