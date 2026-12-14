@@ -177,12 +177,9 @@ function legacyTemporalParts(name: LegacyTemporalType, value: unknown) {
   if (!(value instanceof Temporal.PlainDateTime)) {
     throw new TypeError(`${name} requires an instance of the exported Temporal.PlainDateTime, or null.`);
   }
-  if (value.microsecond !== 0 || value.nanosecond !== 0) {
-    throw new RangeError(`${name} requires millisecond-aligned input.`);
-  }
-
   let days = LEGACY_EPOCH.until(value.toPlainDate().withCalendar('iso8601'), { largestUnit: 'day' }).days;
-  const ticks = Math.floor((nanosecondsOfDay(value) / 1e6 * 3 + 5) / 10);
+  // Round nanoseconds to 1/300 s with exact rational half-up arithmetic.
+  const ticks = Number((BigInt(nanosecondsOfDay(value)) * 3n + 5_000_000n) / 10_000_000n);
   // Native smalldatetime conversion rounds datetime ticks to the nearest minute.
   let units = name === 'DateTime' ? ticks : Math.floor((ticks + 9000) / 18000);
   const unitsPerDay = name === 'DateTime' ? 25920000 : 1440;
