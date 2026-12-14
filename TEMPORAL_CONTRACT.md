@@ -5,9 +5,8 @@ AB#51032 adds exact, offset-preserving `datetimeoffset` in this fork**.
 The requester approved implementation on 2026-12-04 with
 one shared `useNewTypes` switch, replacing the proposed temporal-only option.
 AB#51033 adds native legacy conversion and incorporates merged AB#51032.
-The proposed
-millisecond-aligned legacy input limit below still needs explicit approval
-before merge/release.
+The requester approved removing the remaining millisecond-only legacy input
+restriction on 2026-12-14; finer inputs use native tick/minute conversion.
 The existing flag-off `Date` API and defaults are unchanged. Package publication,
 upstream integration and complete MVP/platform qualification are not implied.
 
@@ -54,8 +53,8 @@ With the option enabled:
 | `time(p)` | `Temporal.PlainTime` | Time of day, exact to declared `p` |
 | `datetime2(p)` | `Temporal.PlainDateTime` | Local calendar fields, exact to `p` |
 | `datetimeoffset(p)` | Fixed-offset `Temporal.ZonedDateTime` | Instant and the supplied whole-minute offset |
-| `datetime` (51033 development contract) | Millisecond-aligned `Temporal.PlainDateTime` input; SQL storage-value millisecond labels on output | Native 1/300-second tick identity, not exact rational ticks as nanoseconds |
-| `smalldatetime` (51033 development contract) | Millisecond-aligned `Temporal.PlainDateTime` input; whole-minute output | Native SQL-compatible minute rounding |
+| `datetime` | `Temporal.PlainDateTime` input, including sub-millisecond fractions; SQL storage-value millisecond labels on output | Native 1/300-second tick identity, not exact rational ticks as nanoseconds |
+| `smalldatetime` | `Temporal.PlainDateTime` input, including sub-millisecond fractions; whole-minute output | Native SQL-compatible minute rounding |
 
 Internal `DateTimeN` is supported only as nullable result metadata (length 4 or 8), not
 as a parameter type. Unrelated existing datatypes retain their behavior.
@@ -172,7 +171,8 @@ or the legacy fractional sidecar properties.
 
 `datetime` has 300 ticks per second. Results use SQL's millisecond display
 labels `.000`, `.003`, `.007`, etc.; serializing a decoded value must reproduce
-its native tick. Millisecond-aligned native inputs use SQL-compatible tick rounding.
+its native tick. Native inputs, including microsecond/nanosecond fields, round
+to the nearest tick, with exact half-tick ties rounded upward.
 Handle day carry before range validation; reject rounded values outside
 1753-01-01 through 9999-12-31 23:59:59.997. Do not claim that a finite decimal
 nanosecond representation exactly expresses every 1/300-second tick.
@@ -182,15 +182,15 @@ A value immediately before the lower bound may round into the stored range.
 `smalldatetime` uses SQL-compatible rounding of native inputs to stored minutes.
 The conversion-oracle fixtures must distinguish 29.998 from 29.999 seconds,
 include 12:00:45, and verify midnight carry and overflow at
-2079-06-06. The stored range starts at 1900-01-01. The treatment of fractions
-finer than the documented millisecond boundary must be established against
-SQL Server before accepting them. The implementation uses the proposed initial
-legacy input contract: reject nonzero microsecond or nanosecond fields for both
-legacy types. Explicit approval of this input limit remains a merge/release gate;
-no approval was inferred when the requester was unavailable. No finer input is
-silently truncated, and there is no speculative nanosecond rounding rule.
+2079-06-06. The stored range starts at 1900-01-01. Finer inputs first round to
+`datetime` ticks, then to the nearest stored minute, with half-minute ties up.
+Thus 29.998333333 seconds rounds down, but 29.998333334 rounds up.
+Both types accept `.1234567`; neither stores seven fractional digits unchanged.
+For `N` integer nanoseconds since midnight, the tick count is exactly
+`floor((3*N + 5,000,000) / 10,000,000)`, evaluated with BigInt before conversion
+to a safe integer tick count. There is no preliminary millisecond truncation.
 
-The numeric oracle is native `DATETIMEFROMPARTS`, followed by conversion from
+The millisecond oracle is native `DATETIMEFROMPARTS`, followed by conversion from
 `datetime` to `smalldatetime` for minute rounding. SQL Server 2022 and 2025
 agree: 29.998 seconds rounds down, 29.999 and 45 seconds round up, with carry
 before stored-range validation. A direct `datetime2` cast is **not** an
@@ -200,6 +200,17 @@ overflow rather than reproducing that saturation. SQL `DATEPART(millisecond)`
 can expose the truncated underlying fraction (for example 996 for the `.997`
 display label), so storage verification uses native binary values, not that
 display-component proxy.
+
+For finer-input witnesses, the live suite converts numeric `DATETIME2FROMPARTS`
+100ns fractions to `datetime` first, then to `smalldatetime`. Below 100ns,
+native numeric fractional-day conversion at the 1900 epoch independently
+witnesses tick-boundary neighbors before integer seconds/days are added.
+Floating-day conversion can bias exact half-tick ties downward, so those ties
+(always integral milliseconds) instead use `DATETIMEFROMPARTS`. These are
+test-only, bounded oracles, not production casts or a general float conversion
+contract. Every one of 300 subsecond tick boundaries has neighboring witnesses.
+The rational rule extends those witnesses to Temporal's integer nanoseconds;
+SQL's datetime2 constructor alone cannot witness sub-100ns precision.
 
 Conversion uses integer day/tick/minute arithmetic and Temporal calendar
 operations only. There is no `Date`, temporal text, parsing or fractional
@@ -219,8 +230,7 @@ fixing native Tedious conversion. Neither legacy fix may change the default
 ## Transport-path audit and implementation gates
 
 The status below applies to `date`, `time`, `datetime2`, `datetimeoffset`, `datetime` and
-`smalldatetime` on this branch, subject to the legacy input-contract approval
-gate above.
+`smalldatetime` on this branch.
 
 | Path | Current owning boundary | 51031/51032/51033 disposition |
 | --- | --- | --- |
@@ -332,15 +342,16 @@ The requester approved the modern-type implementation with these decisions:
 The requester also approved fixed-offset `ZonedDateTime` implementation in 51032.
 After PR #5, the requester approved retaining per-value temporal variant
 subtype/scale metadata without changing the Temporal value representation.
-51033 implements the proposed millisecond-aligned native legacy conversion,
-not Prisma's exact-value rejection. The millisecond-aligned input limit remains
-subject to explicit requester approval before merge/release. Finer inputs remain
-unsupported; accepting them would require a separately evidenced and approved
-conversion contract.
+On 2026-12-14 the requester explicitly approved the bounded 51033 finer-input
+implementation, not acceptance of the earlier millisecond-only restriction.
+51033 implements native legacy rounding, not Prisma's exact-value rejection.
+The source/evidence update does not qualify a replacement installed package:
+changed package bytes require a new immutable identity and fresh qualification
+before consumption. Earlier 51034 receipts apply only to their original bytes.
 
 AB#51031 implements modern exact transport; AB#51032 builds
-offset preservation on it. AB#51033 implements the proposed legacy policy,
-pending the input-limit approval above, and need not wait for offsets.
+offset preservation on it. AB#51033 implements native legacy conversion,
+including finer inputs, and need not wait for offsets.
 AB#51034 qualifies an immutable package and independent
 review. AB#51035 integrates it into Prisma. AB#51036 requires separate upstream
 contribution authorization. Package publication, new PRs and ADO state changes

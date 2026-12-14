@@ -839,7 +839,7 @@ describe('AB#51031 exact temporal transport', function() {
         const legacy = [];
         for (const useUTC of [true, false]) {
           for (const type of [TYPES.DateTime, TYPES.SmallDateTime]) {
-            for (const text of ['2024-03-10T02:30:45', '2024-11-03T01:30:29.999']) {
+            for (const text of ['2024-03-10T02:30:45.000000001', '2024-11-03T01:30:29.998333334']) {
               const options = { useNewTypes: true, useUTC, tdsVersion: '7_4' };
               const parameter = resolveParameter({ name: 'p', type, value: Temporal.PlainDateTime.from(text), output: false }, undefined, options);
               const writer = new Writer();
@@ -960,14 +960,44 @@ describe('AB#51033 native legacy temporal transport', function() {
     }
   });
 
+  it('rounds finer datetime inputs at exact rational tick boundaries without millisecond truncation', function() {
+    for (const [time, base] of [['00:00:00', 0], ['12:34:56', 13588800], ['23:59:59', 25919700]] as const) {
+      for (const [fraction, tick] of [
+        ['000000001', 0], ['000001', 0], ['001666666', 0], ['001666667', 1],
+        ['004999999', 1], ['005', 2], ['005000001', 2],
+        ['014999999', 4], ['015', 5], ['015000001', 5],
+        ['1234567', 37], ['984999999', 295], ['985', 296], ['985000001', 296],
+        ['9983333', 299], ['998333333', 299], ['998333334', 300], ['9983334', 300], ['999999999', 300]
+      ] as const) {
+        const value = Temporal.PlainDateTime.from(`2024-02-29T${time}.${fraction}`);
+        const units = base + tick;
+        const bytes = encode(TYPES.DateTime, value);
+        assert.deepEqual(bytes, wire(TYPES.DateTime, units === 25920000 ? 45350 : 45349, units % 25920000), value.toString());
+        const decoded = readValue(bytes, 0, nullableMetadata(TYPES.DateTime), parserOptions).value;
+        assert.deepEqual(encode(TYPES.DateTime, decoded), bytes);
+      }
+    }
+    assert.deepEqual(encode(TYPES.DateTime, Temporal.PlainDateTime.from('1752-12-31T23:59:59.998333334')), wire(TYPES.DateTime, -53690, 0));
+    assert.deepEqual(encode(TYPES.DateTime, Temporal.PlainDateTime.from('9999-12-31T23:59:59.998333333')), wire(TYPES.DateTime, 2958463, 25919999));
+  });
+
   it('rounds smalldatetime at 29.998/29.999 and 45 seconds with minute, midnight and range carry', function() {
     for (const [input, expected, days, minutes] of [
       ['2024-01-01T12:00:29.998', '2024-01-01T12:00:00', 45290, 720],
       ['2024-01-01T12:00:29.999', '2024-01-01T12:01:00', 45290, 721],
       ['2024-01-01T12:00:45', '2024-01-01T12:01:00', 45290, 721],
+      ['2024-01-01T12:00:00.1234567', '2024-01-01T12:00:00', 45290, 720],
+      ['2024-01-01T12:00:29.9983333', '2024-01-01T12:00:00', 45290, 720],
+      ['2024-01-01T12:00:29.998333333', '2024-01-01T12:00:00', 45290, 720],
+      ['2024-01-01T12:00:29.998333334', '2024-01-01T12:01:00', 45290, 721],
+      ['2024-01-01T12:00:29.9983334', '2024-01-01T12:01:00', 45290, 721],
+      ['2024-01-01T12:00:45.1234567', '2024-01-01T12:01:00', 45290, 721],
       ['2024-02-29T23:59:29.999', '2024-03-01T00:00:00', 45350, 0],
+      ['2024-02-29T23:59:29.998333334', '2024-03-01T00:00:00', 45350, 0],
       ['1899-12-31T23:59:29.999', '1900-01-01T00:00:00', 0, 0],
-      ['2079-06-06T23:59:29.998', '2079-06-06T23:59:00', 65535, 1439]
+      ['1899-12-31T23:59:29.998333334', '1900-01-01T00:00:00', 0, 0],
+      ['2079-06-06T23:59:29.998', '2079-06-06T23:59:00', 65535, 1439],
+      ['2079-06-06T23:59:29.998333333', '2079-06-06T23:59:00', 65535, 1439]
     ] as const) {
       const bytes = encode(TYPES.SmallDateTime, Temporal.PlainDateTime.from(input));
       assert.deepEqual(bytes, wire(TYPES.SmallDateTime, days, minutes));
@@ -978,12 +1008,14 @@ describe('AB#51033 native legacy temporal transport', function() {
     }
   });
 
-  it('rejects rounded range overflow and finer fractions before even a direct writer emits bytes', function() {
+  it('rejects rounded range overflow before even a direct writer emits bytes', function() {
     for (const [type, texts] of [
-      [TYPES.DateTime, ['1752-12-31T23:59:59.998', '9999-12-31T23:59:59.999', '+010000-01-01T00:00']],
-      [TYPES.SmallDateTime, ['1899-12-31T23:59:29.998', '2079-06-06T23:59:29.999', '2079-06-07T00:00']]
+      [TYPES.DateTime, ['1752-12-31T23:59:59.998', '1752-12-31T23:59:59.998333333',
+                        '9999-12-31T23:59:59.999', '9999-12-31T23:59:59.998333334', '+010000-01-01T00:00']],
+      [TYPES.SmallDateTime, ['1899-12-31T23:59:29.998', '1899-12-31T23:59:29.998333333',
+                             '2079-06-06T23:59:29.999', '2079-06-06T23:59:29.998333334', '2079-06-07T00:00']]
     ] as const) {
-      for (const text of [...texts, '2024-01-01T00:00:00.000001', '2024-01-01T00:00:00.000000001']) {
+      for (const text of texts) {
         const value = Temporal.PlainDateTime.from(text);
         assert.throws(() => encode(type, value), RangeError);
         const buffer = new WritableTrackingBuffer();
@@ -994,7 +1026,7 @@ describe('AB#51033 native legacy temporal transport', function() {
   });
 
   it('accepts explicit nulls and ISO-equivalent calendars, but refuses coercion and wrong classes', function() {
-    const value = Temporal.PlainDateTime.from('2024-02-29T12:00:00');
+    const value = Temporal.PlainDateTime.from('2024-02-29T12:00:00.1234567');
     for (const type of [TYPES.DateTime, TYPES.SmallDateTime]) {
       assert.deepEqual(encode(type, null), Buffer.from([0]));
       assert.isNull(readValue(Buffer.from([0]), 0, nullableMetadata(type), parserOptions).value);
@@ -1127,7 +1159,7 @@ describe('AB#51033 native legacy temporal transport', function() {
         const makeRequest = sinon.spy(connection, 'makeRequest');
         let pulled = false;
         const source = { async *[Symbol.asyncIterator]() { pulled = true; yield 'unused'; } };
-        const bad = Temporal.PlainDateTime.from(type === TYPES.DateTime ? '9999-12-31T23:59:59.999' : '2079-06-06T23:59:29.999');
+        const bad = Temporal.PlainDateTime.from(type === TYPES.DateTime ? '9999-12-31T23:59:59.998333334' : '2079-06-06T23:59:29.998333334');
         try {
           await new Promise<void>((resolve, reject) => {
             const request = new Request('SELECT @badLegacy', (error) => {

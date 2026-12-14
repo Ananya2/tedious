@@ -390,10 +390,10 @@ storage tick, with canonical `.000/.003/.007` millisecond labels, and rounds
 `smalldatetime` to minutes instead of truncating seconds. Rounded overflow is
 rejected before dispatch. Flag-off behavior is unchanged.
 
-The proposed **millisecond-aligned input limit remains subject to explicit
-requester approval before merge/release**. The requester was unavailable at that
-gate. The local implementation rejects nonzero microsecond/nanosecond fields;
-it does not silently truncate them or assert arbitrary nanosecond fidelity.
+**Historical restriction, superseded by the 2026-12-14 follow-up below:**
+the initial implementation rejected nonzero microsecond/nanosecond fields,
+pending requester approval of a millisecond-only limit. That limit was not
+accepted; the requester instead approved implementing finer native conversion.
 Prisma's separate exact-value rejection policy is not implemented here.
 
 Authenticated numeric probes on SQL Server 2022 and 2025 established that:
@@ -629,8 +629,8 @@ preserved alongside the legacy tests.
 The earlier implementation-time refusal guard is removed because no temporal
 family remains unimplemented for results. `DateTimeN` parameters remain
 explicitly refused; strict value/metadata validation and the TDS, encryption,
-bulk and TVP gates are unchanged. The proposed millisecond-aligned legacy
-input limit still requires explicit approval before merge/release.
+bulk and TVP gates are unchanged. At that revision the proposed millisecond-only
+legacy input limit still required approval; the 2026-12-14 follow-up replaces it.
 
 Fresh executed qualification of the resolved, combined code:
 
@@ -768,6 +768,9 @@ unverified. Nothing was published by this implementation.
 ## 51034: internal installed-package evaluation
 
 **Status: evaluation candidate verified; full qualification blocked.**
+This is historical evidence for the exact artifact below, **not qualification
+of the changed finer-input source from 2026-12-14**. Do not consume changed bytes
+under this candidate's identity or reuse its receipts for a replacement package.
 The tooling and consumption instructions are in
 [PACKAGE_QUALIFICATION.md](test/temporal-contract/PACKAGE_QUALIFICATION.md).
 This section supersedes the earlier Linux-client and installed-package gaps
@@ -863,3 +866,163 @@ Encrypted and variant parameter paths remain unchanged; Decimal stays separate.
 The qualification run itself did not commit, push, publish a registry release
 or distribute a CI artifact. Subsequent PR submission does not promote the
 local evaluation candidate to a fully qualified or published package.
+
+## 2026-12-14 / AB#51033: finer native legacy inputs
+
+The requester explicitly approved implementing sub-millisecond inputs, not
+acceptance of the old millisecond-only restriction. That restriction was an
+implementation gap, not just missing approval paperwork. This section supersedes
+the earlier restriction and approval-gate wording; earlier results remain
+historical receipts, not fresh qualification of changed bytes.
+
+### Source and conversion contract
+
+- Checkout: `Ananya2/tedious`, clean at the start; origin
+  `https://github.com/Ananya2/tedious.git`, separate upstream remote unchanged.
+- Implementation base: `ee1ca08d0be2f024421e353505dd71a7d188357a`,
+  initially on `temporal/51034-internal-package`. The requester subsequently
+  authorized a dedicated branch and push; these changes are isolated on
+  `temporal/51033-finer-legacy-inputs`. Merged PR #4 commit
+  `f943a20029e7c2193f596c4e8acaa8cdcc0f9439` is an ancestor.
+- Validated source/test delta SHA-256, captured before commit:
+  `d4a585ab1c58ade0d48d5739cfa3f9b339e9d35c967ff32dbfd19e61d6b570b6`,
+  over the raw bytes of `git diff --binary --no-ext-diff -- src test` at that time.
+  This identifies the changed implementation/tests, not a package artifact;
+  documentation is excluded to avoid a self-referential receipt.
+- No applicable `AGENTS.md` was found in the repository or ancestor directories.
+  The checkout's Temporal contract, existing helpers/callers, source tests and
+  evidence were inspected before editing. No installed module was patched.
+- Production behavior changes are confined to `legacyTemporalParts`: all nine Temporal
+  fractional digits feed exact BigInt rational tick rounding, followed by the
+  existing minute rounding, day carry and stored-range validation. The public
+  `useNewTypes` option JSDoc is also updated to remove the obsolete restriction.
+- `datetime` retains native 1/300-second ticks and SQL millisecond labels on
+  reads. `smalldatetime` retains whole-minute storage, including 29.998-down,
+  29.999-up and 45-second-up behavior. This is native coercion, not lossless
+  seven-digit legacy storage or Prisma exact-value integration.
+- No `Date`, text transport, SQL cast workaround, flag, Temporal-provider
+  change, bulk/TVP expansion or upstream change was added to production.
+  Omitted/false `useNewTypes`, modern types and unsupported-path gates remain
+  unchanged. The lockfile SHA-256 remains
+  `a2774e15124f64026403cd8732e23a0e4d4689e5f13903129d56bec65f4b80cc`.
+
+### Independent SQL oracle
+
+Authenticated SQL Server 2022 and 2025 executions independently compare native
+storage bytes, not Tedious's decoded display labels, for:
+
+- Every millisecond using `DATETIMEFROMPARTS`, and all milliseconds across
+  the two-second smalldatetime boundary using native datetime-to-small conversion.
+- 901 seven-digit and 901 nine-digit fractions per legacy type: a `.1234567`
+  representative plus neighbors of every one of 300 subsecond tick boundaries.
+  Datetime is exercised in the last second of a day; smalldatetime in the last
+  minute's 29th second, including midnight carry.
+- Seven-digit witnesses use numeric `DATETIME2FROMPARTS` converted to `datetime`
+  first, then to `smalldatetime`. Direct datetime2-to-small instead uses the
+  30-second boundary. A dedicated contrast also proves the direct datetime2
+  maximum-datetime saturation, which is not the native overflow contract.
+- Nine-digit non-tie witnesses use native fractional-day conversion at the
+  1900 epoch before adding integer seconds/days. Exploratory probes found that
+  floating-day conversion biases some exact half-tick ties downward, so those
+  integral-millisecond ties use `DATETIMEFROMPARTS` instead. Neither float days
+  nor datetime2 alone is treated as a universal oracle. The production rational
+  rule needs neither; no semantic policy remains deferred.
+- The existing 4,500 server-created datetime tick read/write identities per
+  combination remain checked against original server storage bytes.
+
+The new unit regression was run **before** the production edit: 0 passing,
+1 failing, with `RangeError: DateTime requires millisecond-aligned input`.
+Final tests cover exact half-ticks and +/-1ns neighbors, the repeating rational
+29.998333333/29.998333334 minute boundary, unchanged millisecond inputs,
+calendar normalization, nulls, invalid classes/ranges, minimum carry-in, maximum
+overflow, fragmented results, prepared values/outputs, refusal before request
+or stream effects, and live failure followed by finer-input connection reuse.
+
+### Fresh executed validation
+
+Client: **Windows x64, Node 26.13.0**, using the existing installed toolchain.
+The initial lint found only two test-indentation errors; ESLint fixed them,
+then the complete existing lint/type command passed. No dependency installation
+was attempted or new locked-install qualification claimed.
+
+```powershell
+# Run this command in a separate process for each TZ:
+$env:TZ = 'UTC' # also Asia/Kolkata, America/Los_Angeles
+node .\node_modules\mocha\bin\mocha.js --forbid-only --reporter dot test\unit\temporal-test.ts test\unit\connection-config-validation.ts test\unit\parameter-contract-test.ts
+npm run lint
+npm run build
+git --no-pager diff --check
+
+# Per task-owned server, in a separate process for each of the same three TZs:
+$env:TEDIOUS_TEMPORAL_SQL_PORT = '<localhost-only mapped port>'
+$env:TEDIOUS_TEMPORAL_SQL_PASSWORD = '<ephemeral fixture password>'
+node .\node_modules\mocha\bin\mocha.js --forbid-only --timeout 30000 --reporter dot test\integration\temporal-test.ts
+```
+
+| Check | Fresh result |
+| --- | --- |
+| Focused temporal/config/parameter units | 93 passing per timezone, 279 total; zero failures/skips |
+| ESLint and TypeScript (`npm run lint`) | Passed |
+| Babel and declaration build (`npm run build`) | Passed, 107 source files |
+| Whitespace validation | Passed |
+| SQL Server 2022, TDS 7.4 | 65 passing per timezone, 195 total; zero failures/skips |
+| SQL Server 2025, TDS 7.4 | 65 passing per timezone, 195 total; zero failures/skips |
+
+Final live matrix: **390 passing test executions** over six server/timezone
+combinations, with **66,624** counted native binary storage comparisons from the
+millisecond, finer-boundary and tick-identity cases. The preliminary 64-case
+2022 runs are not added to these final counts.
+
+| Database host (not client OS) | Version | Host OS | Image identity |
+| --- | --- | --- | --- |
+| SQL Server 2022 CU27-GDR | 16.0.4305.5 | Linux x64, Ubuntu 22.04.5 LTS | `mcr.microsoft.com/mssql/server@sha256:cf8f0ab2ebe61feec2eed2629061a07d247f791c2a8ddda74a4ac9f06a291718` |
+| SQL Server 2025 CU10 | 17.0.5035.5 | Linux x64, Ubuntu 24.04.5 LTS | `mcr.microsoft.com/mssql/server@sha256:245f6b1c8903edae52cb20fa31419cefcde1a49938bb8c3447099011fc871ca3` |
+
+Both servers used task-owned disposable Docker instances, localhost-only ports,
+SQL-password authentication, encryption and trusted fixture certificates.
+No unrelated container or Windows SQL service was modified.
+Both task-owned containers were removed after the final reviewed runs.
+
+### Remaining qualification boundaries
+
+This follow-up does **not** freshly qualify Node 22/24, Linux/macOS clients,
+Windows database hosts, Azure SQL, other authentication/TLS topologies, all
+TDS versions, a full unit run or a locked development installation. None is
+counted as a pass or hidden as a skip. Historical results cannot promote these
+changed bytes to a qualified package.
+
+No replacement tarball was created, installed in a consumer or published.
+A replacement must have a new immutable package identity and fresh qualification
+before consumption; the earlier 51034 candidate and its receipts remain bound
+only to the old bytes. The requester's subsequent authorization covers committing
+and pushing the dedicated branch, not package publication, a new PR, upstream
+contribution or Prisma legacy-type integration.
+
+### Independent Rubber Duck review
+
+An independent read-only Rubber Duck reviewed the implementation, caller
+boundaries, oracle construction, tests and documentation. No blocking
+correctness finding was identified. It found two accuracy issues, both fixed:
+stale `useNewTypes` public JSDoc (also emitted in declarations), and an incorrect
+comment claiming the integer numerator exceeded Number's safe range. BigInt
+instead makes the exact rational floor explicit. Its suggested additional
+live 45.1234567-second smalldatetime witness was also added.
+
+The reviewer independently ran the 93 focused units under
+America/Los_Angeles and counted 65 live cases with Mocha dry-run. It did not
+execute SQL Server, lint or build; those results above are the parent's
+execution evidence, not independent live validation.
+After addressing the findings and adding the live witness, the parent reran
+lint/types, the JS/declaration build, whitespace validation and all six live
+server/timezone combinations: the final results above remained green.
+
+### ADO reporting blocker
+
+The final progress-comment submission to AB#51033 failed because the Azure
+DevOps integration access token expired. The existing Azure CLI path also could
+not acquire an ADO token (ambiguous cached accounts). No login/account settings
+were changed, and the requester was unavailable to refresh the connection.
+The prepared progress update is retained outside the checkout for retry.
+**No remote progress update or task closure is claimed.** The last observed
+ADO state was Active; the earlier millisecond-limit closure wording must still
+be superseded remotely once authentication is restored.

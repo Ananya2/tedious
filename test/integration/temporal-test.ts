@@ -505,6 +505,17 @@ describe(`AB#51031/51032/51033 live Temporal transport (TDS ${tdsVersion})`, fun
   });
 
   describe('AB#51033 legacy native conversion', function() {
+    it('distinguishes staged native conversion from direct datetime2 minute rounding and maximum saturation', async function() {
+      const result = await run(`DECLARE @fine datetime2(7)=DATETIME2FROMPARTS(2024,1,1,12,0,29,9983334,7);
+        SELECT CASE WHEN CONVERT(binary(4),CONVERT(smalldatetime,CONVERT(datetime,@fine)))=
+                         CONVERT(binary(4),SMALLDATETIMEFROMPARTS(2024,1,1,12,1)) THEN 1 ELSE 0 END,
+               CASE WHEN CONVERT(binary(4),CONVERT(smalldatetime,@fine))=
+                         CONVERT(binary(4),SMALLDATETIMEFROMPARTS(2024,1,1,12,0)) THEN 1 ELSE 0 END,
+               CASE WHEN CONVERT(binary(8),CONVERT(datetime,DATETIME2FROMPARTS(9999,12,31,23,59,59,9999999,7)))=
+                         CONVERT(binary(8),DATETIMEFROMPARTS(9999,12,31,23,59,59,997)) THEN 1 ELSE 0 END;`);
+      assert.deepEqual(result.rows, [[1, 1, 1]]);
+    });
+
     it('matches the native SQL datetime constructor for every input millisecond', async function() {
       const inputs = Array.from({ length: 1000 }, (_, ms) => new Temporal.PlainDateTime(2024, 1, 1, 12, 0, 0, ms));
       const result = await run(`DECLARE @stored TABLE(i int,v datetime);
@@ -524,6 +535,39 @@ describe(`AB#51031/51032/51033 live Temporal transport (TDS ${tdsVersion})`, fun
                                (request) => inputs.forEach((value, i) => request.addParameter(`p${i}`, TYPES.SmallDateTime, value)));
       assert.deepEqual(result.rows, [[2000, 2000]]);
     });
+
+    for (const precision of [7, 9]) {
+      it(`matches independent native SQL conversion at every tick boundary and neighbors with ${precision}-digit inputs`, async function() {
+        const denominator = 10 ** precision;
+        const fractions = [1234567 * (10 ** (precision - 7))];
+        for (let tick = 0; tick < 300; tick++) {
+          const boundary = Math.floor((2 * tick + 1) * denominator / 600);
+          fractions.push(boundary - 1, boundary, boundary + 1);
+        }
+        for (const type of [TYPES.DateTime, TYPES.SmallDateTime]) {
+          const sqlType = type === TYPES.DateTime ? 'datetime' : 'smalldatetime';
+          const length = type === TYPES.DateTime ? 8 : 4;
+          const time = type === TYPES.DateTime ? '23:59:59' : '23:59:29';
+          const seconds = type === TYPES.DateTime ? 86399 : 86369;
+          const inputs = fractions.map((fraction) => Temporal.PlainDateTime.from(
+            `2024-02-29T${time}.${String(fraction).padStart(precision, '0')}`
+          ));
+          // datetime2 is only a 100ns oracle. Numeric fractional days independently
+          // witness sub-100ns neighbors; exact half-tick ties use FROMPARTS because
+          // floating-day conversion can bias those ties downward.
+          const native = precision === 7 ?
+            'CONVERT(datetime,DATETIME2FROMPARTS(1900,1,1,0,0,0,n,7))' :
+            `CASE WHEN n%1000000=0 THEN DATETIMEFROMPARTS(1900,1,1,0,0,0,n/1000000)
+             ELSE CONVERT(datetime,CAST(n AS float)/1000000000/86400) END`;
+          const result = await run(`DECLARE @stored TABLE(n int,v ${sqlType});
+            INSERT @stored VALUES ${fractions.map((n, i) => `(${n},@p${i})`).join(',')};
+            SELECT COUNT(*),SUM(CASE WHEN CONVERT(binary(${length}),v)=CONVERT(binary(${length}),
+              CONVERT(${sqlType},DATEADD(day,45349,DATEADD(second,${seconds},${native})))) THEN 1 ELSE 0 END) FROM @stored;`,
+                                   (request) => inputs.forEach((value, i) => request.addParameter(`p${i}`, type, value)));
+          assert.deepEqual(result.rows, [[inputs.length, inputs.length]]);
+        }
+      });
+    }
 
     it('preserves all 300 native ticks at three times on five representative dates on a server read-write cycle', async function() {
       const source = await run(`DECLARE @stored TABLE(v datetime);
@@ -552,18 +596,29 @@ describe(`AB#51031/51032/51033 live Temporal transport (TDS ${tdsVersion})`, fun
     for (const [type, cases] of [
       [TYPES.DateTime, [
         ['1752-12-31T23:59:59.999', '1753-01-01T00:00:00'],
+        ['1752-12-31T23:59:59.998333334', '1753-01-01T00:00:00'],
         ['1753-01-01T00:00:00', '1753-01-01T00:00:00'],
+        ['2024-01-01T12:00:00.1234567', '2024-01-01T12:00:00.123'],
         ['2024-02-29T23:59:59.999', '2024-03-01T00:00:00'],
-        ['9999-12-31T23:59:59.998', '9999-12-31T23:59:59.997']
+        ['2024-02-29T23:59:59.998333334', '2024-03-01T00:00:00'],
+        ['9999-12-31T23:59:59.998', '9999-12-31T23:59:59.997'],
+        ['9999-12-31T23:59:59.998333333', '9999-12-31T23:59:59.997']
       ]],
       [TYPES.SmallDateTime, [
         ['1899-12-31T23:59:29.999', '1900-01-01T00:00:00'],
+        ['1899-12-31T23:59:29.998333334', '1900-01-01T00:00:00'],
         ['1900-01-01T00:00:00', '1900-01-01T00:00:00'],
+        ['2024-01-01T12:00:00.1234567', '2024-01-01T12:00:00'],
         ['2024-01-01T12:00:29.998', '2024-01-01T12:00:00'],
         ['2024-01-01T12:00:29.999', '2024-01-01T12:01:00'],
+        ['2024-01-01T12:00:29.998333333', '2024-01-01T12:00:00'],
+        ['2024-01-01T12:00:29.998333334', '2024-01-01T12:01:00'],
         ['2024-01-01T12:00:45', '2024-01-01T12:01:00'],
+        ['2024-01-01T12:00:45.1234567', '2024-01-01T12:01:00'],
         ['2024-02-29T23:59:29.999', '2024-03-01T00:00:00'],
-        ['2079-06-06T23:59:29.998', '2079-06-06T23:59:00']
+        ['2024-02-29T23:59:29.998333334', '2024-03-01T00:00:00'],
+        ['2079-06-06T23:59:29.998', '2079-06-06T23:59:00'],
+        ['2079-06-06T23:59:29.998333333', '2079-06-06T23:59:00']
       ]]
     ] as const) {
       it(`stores ${type.name} extrema, conversion and carry using native bound parameters`, async function() {
@@ -591,6 +646,8 @@ describe(`AB#51031/51032/51033 live Temporal transport (TDS ${tdsVersion})`, fun
       for (const [type, text, expected] of [
         [TYPES.DateTime, '2024-02-29T23:59:59.999', '2024-03-01T00:00:00'],
         [TYPES.SmallDateTime, '2024-02-29T12:00:45', '2024-02-29T12:01:00'],
+        [TYPES.DateTime, '2024-02-29T12:34:56.1234567', '2024-02-29T12:34:56.123'],
+        [TYPES.SmallDateTime, '2024-02-29T12:00:29.998333334', '2024-02-29T12:01:00'],
         [TYPES.DateTime, null, null],
         [TYPES.SmallDateTime, null, null]
       ] as const) {
@@ -671,14 +728,16 @@ describe(`AB#51031/51032/51033 live Temporal transport (TDS ${tdsVersion})`, fun
       }
     });
 
-    it('rejects legacy overflow, fine fractions and coercion with named errors and permits connection reuse', async function() {
+    it('rejects legacy overflow and coercion with named errors and permits finer-input connection reuse', async function() {
       for (const [type, value] of [
         [TYPES.DateTime, Temporal.PlainDateTime.from('9999-12-31T23:59:59.999')],
         [TYPES.SmallDateTime, Temporal.PlainDateTime.from('2079-06-06T23:59:29.999')],
         [TYPES.DateTime, Temporal.PlainDateTime.from('1752-12-31T23:59:59.998')],
         [TYPES.SmallDateTime, Temporal.PlainDateTime.from('1899-12-31T23:59:29.998')],
-        [TYPES.DateTime, Temporal.PlainDateTime.from('2024-01-01T00:00:00.000001')],
-        [TYPES.SmallDateTime, Temporal.PlainDateTime.from('2024-01-01T00:00:00.000000001')],
+        [TYPES.DateTime, Temporal.PlainDateTime.from('9999-12-31T23:59:59.998333334')],
+        [TYPES.SmallDateTime, Temporal.PlainDateTime.from('2079-06-06T23:59:29.998333334')],
+        [TYPES.DateTime, Temporal.PlainDateTime.from('1752-12-31T23:59:59.998333333')],
+        [TYPES.SmallDateTime, Temporal.PlainDateTime.from('1899-12-31T23:59:29.998333333')],
         [TYPES.DateTime, new Date()],
         [TYPES.SmallDateTime, undefined]
       ] as const) {
@@ -695,6 +754,11 @@ describe(`AB#51031/51032/51033 live Temporal transport (TDS ${tdsVersion})`, fun
         assert.include(failure.message, 'badLegacy');
         assert.instanceOf(failure.cause, value instanceof Temporal.PlainDateTime ? RangeError : TypeError);
         assert.deepEqual((await run('SELECT 1')).rows, [[1]]);
+        const result = await run('SELECT @dt,@sm', (request) => {
+          request.addParameter('dt', TYPES.DateTime, Temporal.PlainDateTime.from('2024-01-01T12:00:00.1234567'));
+          request.addParameter('sm', TYPES.SmallDateTime, Temporal.PlainDateTime.from('2024-01-01T12:00:29.998333334'));
+        });
+        assert.deepEqual(result.rows.map((row) => row.map(String)), [['2024-01-01T12:00:00.123', '2024-01-01T12:01:00']]);
       }
     });
   });

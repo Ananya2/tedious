@@ -98,11 +98,12 @@ More documentation and code samples are available at [tediousjs.github.io/tediou
 This fork provides an opt-in `options.useNewTypes` API for exact `date`, `time`
 and `datetime2` transport, offset-preserving `datetimeoffset`, plus native
 `datetime` tick and `smalldatetime` minute
-conversion, using the exported `Temporal` namespace. Legacy inputs must be
-millisecond-aligned; finer fractions are rejected, not truncated.
+conversion, using the exported `Temporal` namespace. Legacy inputs accept
+sub-millisecond fractions, rounded to native ticks/minutes rather than truncated.
 It defaults to `false`; existing `Date` behavior is unchanged. See the
-[exact datatype contract](TEMPORAL_CONTRACT.md) for usage, supported paths and
-the remaining legacy-contract approval gate. This is not yet a published
+[exact datatype contract](TEMPORAL_CONTRACT.md) for usage and supported paths.
+Changed source requires a newly identified and qualified package before consumption;
+historical package receipts do not qualify it. This is not yet a published
 upstream Tedious feature.
 Non-null temporal `sql_variant` results also include
 `column.metadata.variantMetadata`, with the stored Tedious `type` and the
