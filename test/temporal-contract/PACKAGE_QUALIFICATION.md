@@ -1,9 +1,11 @@
 # AB#51034: internal temporal package qualification
 
 This produces a **local, private candidate**, not an upstream release or a
-registry publication. Full 51034 qualification remains blocked by the clean
-development-install issue below. The package can be evaluated directly with
-Tedious; it is not yet a drop-in node-mssql/Prisma integration.
+registry publication. Qualification is bound to the exact source, artifact and
+execution receipt. The [2026-12-16 PR #8 receipt](../../TEMPORAL_BASELINE_EVIDENCE.md#2026-12-16-ist--ab51034-pr-8-replacement-candidate-non-live-only)
+passes the clean locked build and installed non-live checks; installed SQL
+Server qualification remains blocked. The package can be evaluated directly
+with Tedious; this does not establish a drop-in node-mssql/Prisma integration.
 
 ## Build and identity
 
@@ -39,7 +41,7 @@ declarations, installed runtime dependency tree, source/lockfile/patch identity,
 toolchain versions, platform and explicitly completed build gates.
 Repeatability on one toolchain is not a claim of cross-toolchain reproducibility.
 
-### Clean-install blocker and explicitly limited mode
+### Historical clean-install blocker and explicitly limited mode
 
 On 2026-12-04 the configured npm feed returned 404 for the lockfile's
 release-tool dependency `npm@11.21.3`. Direct registry access failed TLS
@@ -60,7 +62,11 @@ toolchain. It verifies the source patch and records installed and locked
 toolchain versions, including any mismatch.
 The receipt sets `cleanLockedDevelopmentInstall: false` and states that full
 qualification is blocked. Do not promote this receipt to a clean full build.
-Restore feed access and run the default command before clearing that gate.
+The later PR #8 receipt passed the default command using lock-verified cached
+bytes for the unavailable package. This establishes that recorded clean locked
+build, not restored feed access or installed live qualification. A new candidate
+must pass the default command with its own exact receipt, using an available
+feed or verified cache, before clearing its clean-build gate.
 
 ## Installed consumers
 

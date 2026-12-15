@@ -1026,3 +1026,125 @@ The prepared progress update is retained outside the checkout for retry.
 **No remote progress update or task closure is claimed.** The last observed
 ADO state was Active; the earlier millisecond-limit closure wording must still
 be superseded remotely once authentication is restored.
+
+## 2026-12-16 (IST) / AB#51034: PR #8 replacement candidate, non-live only
+
+Status: **clean locked build and installed non-live checks passed; installed
+SQL Server qualification BLOCKED**. This is a local, private replacement
+candidate for consuming PR #8's finer native legacy inputs, not a package
+promotion, publication, ADO closeout or completed downstream integration.
+
+### Exact source and artifact identity
+
+| Field | Value |
+| --- | --- |
+| Source repository | `https://github.com/Ananya2/tedious` |
+| Source commit | `49ac9607c721a6f357a95fc35681dfc2fd033012`, merged PR #8 |
+| Source tree | `82ce216258e37d34219ee1ca7843939d3ed09110` |
+| Source patch | None; the candidate uses the unmodified merged source |
+| Source lock SHA-256 | `a2774e15124f64026403cd8732e23a0e4d4689e5f13903129d56bec65f4b80cc` |
+| Candidate version | `0.0.0-internal.temporal.g49ac9607c721` |
+| Local tarball | `tedious-0.0.0-internal.temporal.g49ac9607c721.tgz` |
+| Tarball bytes | `794435` |
+| Tarball SHA-256 | `56b317e1ad4e3424b080a46632ca0f630636d98419d066257b9ba97a9c40be64` |
+| Tarball SRI | `sha512-h3pUfzlKnF5oBK0vjglMz1OWtlXOxH0fwoERktEr+c4wX1YT63PIisYL+/JzYxWDKv39i3KHy8ZmR0TkI8FR3A==` |
+| Packaging harness SHA-256 | `d6416a0baf087f4b6f005983f56a3ca5b3f23468d141813e1d79429fd1dd263e` |
+
+The candidate was built before this documentation-only follow-up. Its source
+and manifest `gitHead` remain the commit above, not the later evidence commit.
+No cancellation PR #9 changes or other unmerged source were included.
+
+### Clean build and retained failed attempts
+
+Client: Windows 11 Enterprise x64, OS version `10.0.26300`, Node `24.22.1`,
+npm CLI `11.20.0`. Runtime selection and the final task-owned npm cache were
+process-local; no shared checkout dependencies, registry, TLS or global runtime
+settings were changed.
+
+The first default attempt installed the locked dependencies and passed
+lint/types, then reported **836 passing / 1 failing** in the unchanged,
+flag-off `SmallDateTime` local-DST date fixture under the host
+`Asia/Calcutta` timezone. The fixture's selected tests passed under explicit
+UTC (**4 passing**). No compatibility code was changed to conceal that failure.
+Full-unit success below applies to UTC, not every host timezone.
+
+A fresh task-owned cache reproduced the feed's 404 for locked `npm@11.21.3`.
+The final attempt seeded that private cache with existing cached tarball bytes
+verified against the unchanged source lock's SHA-512 integrity, using normal
+`npm cache add`. It did not substitute a version, disable TLS or establish fresh
+feed availability.
+
+With `candidateOutput` set to a new directory outside the clean checkout, the
+unmodified default command was rerun:
+
+```powershell
+$env:TZ = 'UTC'
+node .\test\temporal-contract\package-candidate.js $candidateOutput
+```
+
+| Check | Result |
+| --- | --- |
+| Clean locked development/runtime installation, lifecycle scripts disabled | Passed; 903 packages |
+| Installed build tools versus source lock | Exact match |
+| ESLint and TypeScript | Passed |
+| Full native units, UTC | 837 passing |
+| Normal Babel and declaration build | Passed; 107 source files |
+| Second build and pack | Passed; byte-identical tarball |
+| Source commit/tree and lock stability | Passed |
+
+The clean build is not `--existing-toolchain` mode. Babel `7.29.7`,
+TypeScript `6.0.3`, Mocha `12.0.3` and ESLint `9.39.4` match the source lock.
+The installed development dependency `npm@11.21.3` is distinct from the
+explicitly selected npm CLI `11.20.0`.
+
+### Isolated installed non-live consumer
+
+A separate empty consumer pinned this exact tarball, TypeScript `6.0.3` and
+`@types/node@24.19.4`. It passed:
+
+```text
+npm install --ignore-scripts --no-audit --no-fund
+npm ci --ignore-scripts --no-audit --no-fund
+node node_modules/typescript/bin/tsc --strict --noEmit --target es2024 --module node16 --moduleResolution node16 --types node consumer.ts
+```
+
+- Installed version, `gitHead`, consumer-lock SRI and tarball SHA-256 matched
+  the candidate receipt. All **314 installed library files** matched the normal
+  reproducibly packed build by relative path and content SHA-256.
+- Strict declarations covered public configuration and all six temporal
+  parameter families, including finer legacy inputs and a typed-null output.
+- A task-local, non-live harness used only public package imports and exposed
+  type writers with a writer-buffer test double. It passed **89 selected fixture
+  checks per process**, **267 total**, in separate UTC, Asia/Kolkata and
+  America/Los_Angeles processes on Node `24.22.1`.
+- Those checks include CommonJS/ESM Temporal identity, finer tick neighbors and
+  exact ties, minute/midnight carry, minimum carry-in, maximum overflow,
+  ISO-equivalent calendars, typed nulls, invalid classes, unchanged omitted/false
+  behavior and retained modern precision rejection.
+
+These are installed-byte/API/writer-fixture checks, **not live SQL, parser,
+server conversion-oracle or independent-review executions**. The task-local
+harness is not a new committed repository runner.
+
+| Local validation input | SHA-256 |
+| --- | --- |
+| Consumer lock | `05b2c53fc965e5ae34a87038810d690e1922f739bf752573e34aae29d7246067` |
+| Non-live harness | `56f559a8b694536316b54ddd3bc91d4c7c70ac02745ad582844a3fbfd74c0bcf` |
+| Declaration fixture | `6e72d330b2793fb7d2d19040a4f67f99cc708329ff0b31910bac41cdc9dce689` |
+
+### Remaining gates and ownership
+
+- **Installed SQL Server 2022/2025 execution is BLOCKED:** no endpoint was
+  configured or approved. No SQL resource was provisioned or borrowed.
+  Earlier PR #8 source-level live results do not qualify this new tarball.
+- No Linux installed-package execution, additional runtime, authentication/TLS,
+  wrapper, ORM or package-distribution qualification is added by this receipt.
+  macOS is not a pending gate under the current downstream MVP scope.
+- The existing `g3d9e63f7c72e` candidate and mssql-prisma selection remain
+  unchanged. Modern-four 51035 qualification does not depend on promoting this
+  replacement; Prisma legacy integration remains separately scoped in 51299.
+- Only this sanitized documentation follow-up was authorized for a new feature
+  branch and Git push. Native binaries, receipts containing local paths,
+  credentials and raw infrastructure data are not committed or uploaded.
+  No PR, registry/feed/release publication, ADO mutation or upstream push is
+  performed. This does not claim full 51034, M12 or downstream completion.
