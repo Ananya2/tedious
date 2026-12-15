@@ -1148,3 +1148,150 @@ harness is not a new committed repository runner.
   credentials and raw infrastructure data are not committed or uploaded.
   No PR, registry/feed/release publication, ADO mutation or upstream push is
   performed. This does not claim full 51034, M12 or downstream completion.
+
+## 2026-12-16 (IST) / AB#51034: PR #8 installed live follow-up
+
+Status: **bounded Windows/Linux installed-package checks passed; separate
+human delivery/promotion approval remains pending**. The requester subsequently
+authorized task-owned local fixtures. This section supersedes the earlier lack
+of live access, not the earlier execution history or the distribution gate.
+
+### Fixed artifact and separately versioned validation
+
+The tarball is unchanged: source `49ac9607c721a6f357a95fc35681dfc2fd033012`,
+tree `82ce216258e37d34219ee1ca7843939d3ed09110`, version
+`0.0.0-internal.temporal.g49ac9607c721`, 794435 bytes, SHA-256
+`56b317e1ad4e3424b080a46632ca0f630636d98419d066257b9ba97a9c40be64`.
+The SRI, source lock and clean UTC build identity above remain unchanged.
+No cancellation PR #9 source was included.
+
+The [installed consumer](test/temporal-contract/installed-consumer.js) was
+extended after that build, without changing production code or rebuilding the
+tarball. Its identity is separate from the artifact's `gitHead` and from the
+original build receipt's consumer-harness hash:
+
+| Validation identity | Value |
+| --- | --- |
+| Executed harness Git blob | `7346203e953b3fa4ada75d2c3169b2c0e41faed2` |
+| Executed harness SHA-256 | `7420c01d1677c1afb64eb521d36fd3d10ee6a7733fb3a182f8851d5edc3d4f2b` |
+| Shared Windows/Linux consumer lock SHA-256 | `c9b2c000c3d49abf5273149268907061c631a02cd8f8d3fa0d39ad57bde82807` |
+| Task-local installed-identity helper SHA-256 | `bde6d971094b083812b08e76545b84ed4397c1ded21c39bcb4c2d8c04d53184f` |
+| Original build receipt SHA-256 | `ad5ed05c54f5a8e01896bc0333aefd6e2b85c7b67f7e6f18eca5b419e519d0d3` |
+| External sanitized qualification receipt SHA-256 | `258b2e7a5fd2cf39682d377a0c45e1f7b7a0ed84afcd53bb9d9539a15c5a5950` |
+| Sanitized final matrix SHA-256 | `47aae5545a7742706db2c8afb063f5f3915055099dbb9b5ecf2e1099e3c08377` |
+
+These are external qualification receipts, not newly embedded tarball files.
+The historical documentation inside the fixed package was not rewritten.
+No local paths, credentials, raw infrastructure profiles or native binaries
+are included in this Git follow-up.
+
+### Installed clients and exact-byte checks
+
+- Windows 11 Enterprise x64, version `10.0.26300`, Node `24.22.1`,
+  npm CLI `11.20.0`.
+- Ubuntu `24.04.5` LTS x64 **container client**, Node `24.22.1`, using the
+  locked `npm@11.21.3` CLI. The container runs on Docker Desktop/WSL2
+  (`6.18.64.2-microsoft-standard-WSL2`), not a bare-metal Ubuntu host.
+  The existing Ubuntu 26/Node 22 WSL distribution was not used as profile proof.
+- The task-local Linux runtime was `node-linux-x64@24.22.1`, SRI
+  `sha512-ogMoFZRQLCX7VpzQAtfs7q0DVFa7D79LKhmttHZNGJrz0Yp5/LtU0MISM7gvThSo6AbVelac9uVu9Jfm1464ow==`.
+  No global runtime, registry, feed or CA settings were changed.
+
+Each client used the same exact tarball and frozen consumer lock, with
+`mssql@12.8.1` deduplicated onto that Tedious, TypeScript `6.0.3` and
+`@types/node@24.19.4`. Windows install plus `npm ci` replay passed; Linux
+`npm ci --offline --ignore-scripts --no-audit --no-fund` passed from the
+task-owned cache. Both strict declaration consumers passed.
+
+The identity helper checked version, source `gitHead`, tarball SHA-256, lock
+SRI, pinned consumer lock, and wrapper-to-Tedious module identity. All
+**327 packaged files** matched a task-owned `tar` extraction of the fixed
+tarball; all **314 library files** also matched with no extra library files.
+The extraction is an operator-performed input to the helper, not a
+self-contained extractor. Extra installed files outside `lib` were not checked.
+
+The helper's array-form library inventory SHA-256 is
+`20d15a2b525f68e37afb1ddc6e8b99ccda79cdbbc40602a7852ab12be785ca80`.
+The proposed digest in mssql-prisma's existing qualified-verifier object/path
+format is
+`77c800d2e1184a1271481ff7931397cc7fb0fdef9811440efb4a1e57b123c1a2`.
+These formats are different. The latter is a proposal value, not evidence that
+the current verifier, its old package pin or a protected CI lane was changed.
+
+### Final installed live matrix
+
+The existing installed-consumer command was run in a separate process for each
+client, server and requested timezone, using only task-owned fixture settings:
+
+```powershell
+node .\test\temporal-contract\installed-consumer.js $installedConsumer
+```
+
+| Client | SQL Server / database-host OS | Timezone runs | Selected checks |
+| --- | --- | --- | --- |
+| Windows 11 x64, Node 24.22.1 | 2022 `16.0.4305.5` / Ubuntu 22.04.5 container | 3 | 897 |
+| Ubuntu 24.04.5 container x64, Node 24.22.1 | 2022 `16.0.4305.5` / Ubuntu 22.04.5 container | 3 | 897 |
+| Windows 11 x64, Node 24.22.1 | 2025 `17.0.5035.5` / Ubuntu 24.04.5 container | 3 | 897 |
+| Ubuntu 24.04.5 container x64, Node 24.22.1 | 2025 `17.0.5035.5` / Ubuntu 24.04.5 container | 3 | 897 |
+
+Final total: **12 successful runs, 299 selected fixture checks per run,
+3588 total**. This counter is not a Mocha-test or SQL-statement count.
+The preliminary 12 runs of the earlier 231-check harness are excluded.
+Every final result records the exact installed version/source and executed
+harness SHA-256. Negotiated TDS was `7_4`; the fixture reads the existing
+connection configuration only for this diagnostic, pending a public accessor.
+
+Requested timezones were verified against the actual `Intl` result and January/
+July 2024 `Date.getTimezoneOffset()` values in every matrix result:
+
+| Requested timezone | Observed effective timezone | January / July minutes |
+| --- | --- | --- |
+| UTC | UTC | 0 / 0 |
+| Asia/Kolkata | Asia/Calcutta | -330 / -330 |
+| America/Los_Angeles | America/Los_Angeles | 480 / 420 |
+
+The 17 finer legacy vectors now cover ordinary rows, output parameters and
+prepared execution, including ties/neighbors, 29.998/29.999 and 45-second
+rounding, leap-day carry, minimum carry-in and maximum stored values.
+Native binary columns must be Buffers of the expected length and equal the
+numeric SQL storage constructor's bytes. These witnesses confirm
+contract-authored stored labels; they are not a new independent sub-100ns
+SQL conversion oracle. The earlier PR #8 source-level oracle evidence remains
+separate.
+
+Four rounded-range failures must be `EPARAM` with a `RangeError` cause and
+are followed by successful finer-input queries. This proves pre-wire rejection
+does not poison subsequent execution, not wire-failure recovery. Existing
+typed-null, modern precision, default/flag-off, live cancellation/reuse and
+known wrapper-limit checks remain. No assertion or 15-second request deadline
+was weakened.
+
+### Review, cleanup and remaining delivery gate
+
+Independent read-only Rubber Duck review and a focused follow-up found no
+blocking correctness defect. Provenance, effective-timezone, binary-shape,
+finer prepared/output coverage and test-config scope observations were
+addressed. The reviewer recomputed the vectors and inspected code/receipts;
+it did not execute live SQL. Actual-file syntax and focused ESLint passed.
+The 837-unit/two-build results above remain the original artifact-build receipt,
+not a new full-suite run for this later test/documentation commit.
+
+SQL versions ran sequentially with bounded CPU/memory, loopback-only published
+ports, a uniquely labelled private fixture network and ephemeral credentials.
+All owned containers, anonymous volumes, network and encrypted credential file
+were removed, with ownership and absence verified. Unrelated MCP containers,
+sibling fixtures, shared checkouts and settings were not changed.
+
+The prior unchanged flag-off non-UTC DST unit failure remains recorded above;
+these installed checks do not erase it or prove every legacy `Date` behavior.
+No native bare-metal Linux, Windows SQL host, other runtime/architecture,
+Azure/Entra, production TLS or full-MVP qualification is claimed. macOS is not
+a pending gate in the current downstream scope. The observed node-mssql
+`Request.input`/Temporal coercion and per-row variant-metadata limitations remain.
+
+**Separate object-scoped human approval for private ADO delivery/promotion is
+still pending.** An unavailable-user fallback was not treated as approval.
+No binary/ZIP was uploaded, no approval was self-issued or bypassed, and no
+current `g3d9e63f7c72e` selector or protected workflow was changed. Modern-four
+51035 and Prisma legacy integration 51299 remain separate; these native results
+do not certify their integration or a public release.
