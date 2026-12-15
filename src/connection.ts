@@ -3818,6 +3818,8 @@ class Connection extends EventEmitter {
       const fedAuthInfoToken = handler.fedAuthInfoToken;
 
       if (fedAuthInfoToken && fedAuthInfoToken.stsurl && fedAuthInfoToken.spn) {
+        signal.throwIfAborted();
+
         /** Federated authentication configuration. */
         const authentication = this.config.authentication as TokenCredentialAuthentication | AzureActiveDirectoryPasswordAuthentication | AzureActiveDirectoryMsiVmAuthentication | AzureActiveDirectoryMsiAppServiceAuthentication | AzureActiveDirectoryServicePrincipalSecret | AzureActiveDirectoryDefaultAuthentication;
         /** Permission scope to pass to Entra ID when requesting an authentication token. */
@@ -3861,7 +3863,7 @@ class Connection extends EventEmitter {
 
         try {
           tokenResponse = await Promise.race([
-            credentials.getToken(tokenScope),
+            credentials.getToken(tokenScope, { abortSignal: signal }),
             signalAborted
           ]);
         } catch (err) {
@@ -3870,6 +3872,8 @@ class Connection extends EventEmitter {
           throw new AggregateError(
             [new ConnectionError('Security token could not be authenticated or authorized.', 'EFEDAUTH'), err]);
         }
+
+        signal.throwIfAborted();
 
         // Type guard the token value so that it is never null.
         if (tokenResponse === null) {
