@@ -1,4 +1,6 @@
 const assert = require('node:assert/strict');
+const { createHash } = require('node:crypto');
+const { readFileSync } = require('node:fs');
 const { createRequire } = require('node:module');
 const { resolve } = require('node:path');
 const { pathToFileURL } = require('node:url');
@@ -6,6 +8,7 @@ const { pathToFileURL } = require('node:url');
 assert.equal(process.argv.length, 3, 'Usage: node installed-consumer.js <installed-consumer-directory>');
 const consumer = createRequire(resolve(process.argv[2], 'package.json'));
 const { Connection, Request, Temporal, TYPES, RequestError } = consumer('tedious');
+const installedPackage = consumer('tedious/package.json');
 const port = Number(process.env.TEDIOUS_TEMPORAL_SQL_PORT);
 assert(Number.isInteger(port) && port > 0 && port <= 65535, 'Set TEDIOUS_TEMPORAL_SQL_PORT');
 assert(process.env.TEDIOUS_TEMPORAL_SQL_PASSWORD, 'Set TEDIOUS_TEMPORAL_SQL_PASSWORD');
@@ -133,6 +136,66 @@ async function main() {
           bind.value = value;
           exact((await query(connection, 'SELECT @p', bind, true)).rows[0][0].value, value);
         }
+        for (const [type, input, label] of [
+          [TYPES.DateTime, '2024-01-01T12:00:00.1234567', '2024-01-01T12:00:00.123'],
+          [TYPES.DateTime, '2024-01-01T00:00:00.001666666', '2024-01-01T00:00:00'],
+          [TYPES.DateTime, '2024-01-01T00:00:00.001666667', '2024-01-01T00:00:00.003'],
+          [TYPES.DateTime, '2024-01-01T00:00:00.004999999', '2024-01-01T00:00:00.003'],
+          [TYPES.DateTime, '2024-01-01T00:00:00.005', '2024-01-01T00:00:00.007'],
+          [TYPES.DateTime, '2024-01-01T00:00:00.005000001', '2024-01-01T00:00:00.007'],
+          [TYPES.DateTime, '2024-02-29T23:59:59.998333334', '2024-03-01T00:00:00'],
+          [TYPES.DateTime, '1752-12-31T23:59:59.998333334', '1753-01-01T00:00:00'],
+          [TYPES.DateTime, '9999-12-31T23:59:59.998333333', '9999-12-31T23:59:59.997'],
+          [TYPES.SmallDateTime, '2024-01-01T12:00:29.998', '2024-01-01T12:00:00'],
+          [TYPES.SmallDateTime, '2024-01-01T12:00:29.999', '2024-01-01T12:01:00'],
+          [TYPES.SmallDateTime, '2024-01-01T12:00:29.998333333', '2024-01-01T12:00:00'],
+          [TYPES.SmallDateTime, '2024-01-01T12:00:29.998333334', '2024-01-01T12:01:00'],
+          [TYPES.SmallDateTime, '2024-01-01T12:00:45.1234567', '2024-01-01T12:01:00'],
+          [TYPES.SmallDateTime, '2024-02-29T23:59:29.998333334', '2024-03-01T00:00:00'],
+          [TYPES.SmallDateTime, '1899-12-31T23:59:29.998333334', '1900-01-01T00:00:00'],
+          [TYPES.SmallDateTime, '2079-06-06T23:59:29.998333333', '2079-06-06T23:59:00']
+        ]) {
+          const value = Temporal.PlainDateTime.from(label);
+          const parts = [value.year, value.month, value.day, value.hour, value.minute];
+          if (type === TYPES.DateTime) parts.push(value.second, value.millisecond);
+          const constructor = `${type === TYPES.DateTime ? 'DATETIMEFROMPARTS' : 'SMALLDATETIMEFROMPARTS'}(${parts.join(',')})`;
+          const length = type === TYPES.DateTime ? 8 : 4;
+          const inputValue = Temporal.PlainDateTime.from(input);
+          const result = await query(connection,
+                                     `SET @out=@p; SELECT @p,CONVERT(binary(${length}),@p),CONVERT(binary(${length}),${constructor})`,
+                                     (request) => {
+                                       request.addParameter('p', type, inputValue);
+                                       request.addOutputParameter('out', type, null);
+                                     });
+          exact(result.rows[0][0].value, value);
+          exact(result.outputs.out.value, value);
+          assert(Buffer.isBuffer(result.rows[0][1].value));
+          assert(Buffer.isBuffer(result.rows[0][2].value));
+          assert.equal(result.rows[0][1].value.length, length);
+          assert.equal(result.rows[0][2].value.length, length);
+          assert.deepEqual(result.rows[0][1].value, result.rows[0][2].value);
+          checks++;
+          const bind = (request) => request.addParameter('p', type, undefined);
+          bind.value = inputValue;
+          exact((await query(connection, 'SELECT @p', bind, true)).rows[0][0].value, value);
+        }
+        for (const [type, input] of [
+          [TYPES.DateTime, '1752-12-31T23:59:59.998333333'],
+          [TYPES.DateTime, '9999-12-31T23:59:59.998333334'],
+          [TYPES.SmallDateTime, '1899-12-31T23:59:29.998333333'],
+          [TYPES.SmallDateTime, '2079-06-06T23:59:29.998333334']
+        ]) {
+          await assert.rejects(query(connection, 'SELECT @p', (request) =>
+            request.addParameter('p', type, Temporal.PlainDateTime.from(input))),
+                               (error) => error instanceof RequestError && error.code === 'EPARAM' && error.cause instanceof RangeError);
+          const reused = await query(connection, 'SELECT @dt,@sm', (request) => {
+            request.addParameter('dt', TYPES.DateTime, Temporal.PlainDateTime.from('2024-01-01T12:00:00.1234567'));
+            request.addParameter('sm', TYPES.SmallDateTime, Temporal.PlainDateTime.from('2024-01-01T12:00:29.998333334'));
+          });
+          exact(reused.rows[0][0].value, Temporal.PlainDateTime.from('2024-01-01T12:00:00.123'));
+          exact(reused.rows[0][1].value, Temporal.PlainDateTime.from('2024-01-01T12:01:00'));
+          checks++;
+        }
         for (const type of [TYPES.Time, TYPES.DateTime2, TYPES.DateTimeOffset]) {
           const value = type === TYPES.Time ? Temporal.PlainTime.from('12:34:56.12') :
             type === TYPES.DateTime2 ? Temporal.PlainDateTime.from('2024-02-29T12:34:56.12') :
@@ -212,8 +275,14 @@ async function main() {
       await pool.close();
     }
   }
+  // Use the diagnostic config until Tedious exposes a public negotiated-TDS accessor.
   console.log(JSON.stringify({
-    platform: process.platform, arch: process.arch, node: process.version, serverVersion, checks,
+    platform: process.platform, arch: process.arch, node: process.version, timezone: process.env.TZ,
+    effectiveTimeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+    timezoneOffsets: { january: new Date(2024, 0, 1).getTimezoneOffset(), july: new Date(2024, 6, 1).getTimezoneOffset() },
+    tdsVersion: versionConnection.config.options.tdsVersion, serverVersion, checks,
+    installedVersion: installedPackage.version, installedGitHead: installedPackage.gitHead,
+    harnessSha256: createHash('sha256').update(readFileSync(__filename)).digest('hex'),
     installed: consumer.resolve('tedious'), mssql: consumer('mssql/package.json').version,
     wrapperLimits: ['Request.input calls Temporal.valueOf before reaching the driver', 'Per-row variantMetadata not exposed by wrapper recordsets']
   }));
