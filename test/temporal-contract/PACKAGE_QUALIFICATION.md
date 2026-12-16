@@ -1,12 +1,9 @@
 # AB#51034: internal temporal package qualification
 
 This produces a **local, private candidate**, not an upstream release or a
-registry publication. Qualification is bound to the exact source, artifact and
-execution receipt. The [2026-12-16 installed live follow-up](../../TEMPORAL_BASELINE_EVIDENCE.md#2026-12-16-ist--ab51034-pr-8-installed-live-follow-up)
-records the clean locked build and bounded Windows/Ubuntu-container installed
-SQL Server 2022/2025 checks. Separate human approval for private delivery or
-promotion remains pending. This does not establish a drop-in node-mssql/Prisma
-integration or full release qualification.
+registry publication. Full 51034 qualification remains blocked by the clean
+development-install issue below. The package can be evaluated directly with
+Tedious; it is not yet a drop-in node-mssql/Prisma integration.
 
 ## Build and identity
 
@@ -42,7 +39,7 @@ declarations, installed runtime dependency tree, source/lockfile/patch identity,
 toolchain versions, platform and explicitly completed build gates.
 Repeatability on one toolchain is not a claim of cross-toolchain reproducibility.
 
-### Historical clean-install blocker and explicitly limited mode
+### Clean-install blocker and explicitly limited mode
 
 On 2026-12-04 the configured npm feed returned 404 for the lockfile's
 release-tool dependency `npm@11.21.3`. Direct registry access failed TLS
@@ -63,11 +60,7 @@ toolchain. It verifies the source patch and records installed and locked
 toolchain versions, including any mismatch.
 The receipt sets `cleanLockedDevelopmentInstall: false` and states that full
 qualification is blocked. Do not promote this receipt to a clean full build.
-The later PR #8 receipt passed the default command using lock-verified cached
-bytes for the unavailable package. This establishes that recorded clean locked
-build, not restored feed access or installed live qualification. A new candidate
-must pass the default command with its own exact receipt, using an available
-feed or verified cache, before clearing its clean-build gate.
+Restore feed access and run the default command before clearing that gate.
 
 ## Installed consumers
 
@@ -107,9 +100,7 @@ authentication. The fixture intentionally trusts its local self-signed SQL
 certificate; this does not change npm TLS verification or qualify production
 TLS/authentication. Credentials remain process-local and are never reported.
 
-The JS fixture executes through the installed package's public entry points.
-It reads the retained connection configuration solely for negotiated-TDS
-diagnostics until a public accessor exists:
+The JS fixture resolves only the installed package's public API:
 
 - CommonJS/ESM Temporal constructor identity and all six SQL temporal families.
 - Native server-constructed results, binary parameter binding, outputs, typed
@@ -119,11 +110,6 @@ diagnostics until a public accessor exists:
 - Equal modern variant values with scales 2/7 and per-value metadata isolation.
 - Precision rejection followed by reuse; deterministic cancellation after a
   server NOWAIT readiness message, followed by reuse; explicit bulk refusal.
-- PR #8 finer legacy inputs through rows, outputs and prepared execution,
-  binary storage witnesses, rounded-range preflight errors and subsequent reuse.
-- Requested and effective timezone/offset diagnostics, installed version/source
-  and the exact executed harness hash. Validate those fields in the receipt;
-  printing a requested timezone alone is not proof that it was effective.
 - Wrapper option/type forwarding, exact reads/outputs/prepared execution and
   the independently detected wrapper limitations below.
 
@@ -132,8 +118,6 @@ Fixture text constructors are test data, not text transport. The fixture's
 The separate native integration suite exercises every modern scale and native
 legacy binary/tick/rounding oracles. Its execution must be reported separately
 from the installed-package fixture.
-The finer-input checks require PR #8 or later; the older package's bounded
-modern-four qualification is not invalidated by that newer harness requirement.
 
 ### node-mssql boundary
 
