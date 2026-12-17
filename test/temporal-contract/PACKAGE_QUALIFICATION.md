@@ -108,6 +108,9 @@ The JS fixture resolves only the installed package's public API:
 - Equal modern variant values with scales 2/7 and per-value metadata isolation.
 - Precision rejection followed by reuse; deterministic cancellation after a
   server NOWAIT readiness message, followed by reuse; explicit bulk refusal.
+- Finer `datetime`/`smalldatetime` input, native binary storage witnesses,
+  prepared/output rounding and range-rejection reuse, plus package identity,
+  executed harness SHA-256, negotiated TDS and effective timezone/offset reporting.
 
 Fixture text constructors are test data, not text transport. The fixture's
 `checks` counter counts selected value/contract checks, not all assertions.

@@ -161,18 +161,18 @@ Windows/Linux SQL hosts, Azure SQL, authentication and production TLS remain
 separate qualification claims. Earlier evaluation results do not qualify this
 replacement API. No commit, push, PR, publication or ADO state change is implied.
 
-### Local verification, 2026-12-17
+### Local verification, 2026-12-18
 
 Windows x64, Node 26.13.0, using the native global:
 
 | Check | Result |
 | --- | --- |
 | `npm run lint` (ESLint and TypeScript) | Passed |
-| `npm test -- --reporter dot` | 840 passing, including independent-review regression follow-ups |
+| `npm test -- --reporter dot` | 855 passing after integration with fork master `13bc0ff5`, including independent-review regression follow-ups |
 | `npm run build` (JavaScript and declarations) | Passed |
 | `npm exec -- mocha --forbid-only test/integration/temporal-test.ts --reporter dot` | 65 passing on each of Linux SQL Server 2022 and 2025, TDS 7.4 |
 | Fresh installed tarball TypeScript fixture | Passed without a runtime polyfill dependency |
-| `installed-consumer.js` against the fresh tarball | 33 counted checks per server, SQL 2022 16.0.4325.4 and SQL 2025 17.0.5035.5 |
+| `installed-consumer.js` against the fresh tarball | 113 counted checks per server, including retained finer-input/native-binary fixtures from the current master; SQL 2022 16.0.4325.4 and SQL 2025 17.0.5035.5 |
 
 The unit suite also tests missing Temporal and an application-loaded global
 polyfill in an isolated process, plus UTC/Kolkata/Los_Angeles subprocesses.

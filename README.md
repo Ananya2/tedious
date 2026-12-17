@@ -116,6 +116,23 @@ declared `scale` for `time`, `datetime2` and `datetimeoffset`. Values remain
 Temporal instances; shared column metadata is unchanged. The field is absent
 for nulls and non-temporal variants.
 
+### Token acquisition cancellation
+
+Federated login passes its login `AbortSignal` to `TokenCredential.getToken`
+through `options.abortSignal`. Calling `connection.close()`, reaching
+`options.connectTimeout`, or losing the login socket aborts that signal.
+This applies to an explicit `token-credential` and to credentials constructed
+by the built-in Azure authentication methods.
+
+Cancellation is cooperative: a provider that ignores the signal may continue
+its own work. Tedious stops waiting for that work, cleans up the login socket,
+and does not send late token results after cancellation. Late provider
+rejections remain observed. Credential caching and renewal remain provider-owned;
+new physical connections invoke their configured credential again. When sharing
+a credential, ensure its cancellation behavior does not cancel other callers'
+token acquisitions. Established SQL sessions are not periodically reauthenticated
+when their login token expires.
+
 <a name="name"></a>
 ## Name
 _Tedious_ is simply derived from a fast, slightly garbled, pronunciation of the letters T, D and S.
