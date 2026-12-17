@@ -20,18 +20,14 @@ describe('Connection configuration validation', function() {
     config.server = 'localhost';
   });
 
-  it('accepts only a boolean useNewTypes option and defaults it to false', function() {
-    for (const value of [undefined, false, true]) {
-      config.options.useNewTypes = value;
-      const connection = new Connection(config);
-      assert.strictEqual(connection.config.options.useNewTypes, value === true);
-      ensureConnectionIsClosed(connection, () => {});
-    }
-    for (const value of [null, 1, 'true', {}]) {
-      config.options.useNewTypes = value;
-      assert.throws(() => new Connection(config), TypeError, 'config.options.useNewTypes');
-    }
-  });
+  for (const option of ['useNewTypes', 'useUTC']) {
+    it(`rejects the removed ${option} option`, function() {
+      for (const value of [undefined, false, true, null, 1, 'true', {}]) {
+        config.options[option] = value;
+        assert.throws(() => new Connection(config), TypeError, /no longer supported/);
+      }
+    });
+  }
 
   it('default transient retry interval', function() {
     const connection = new Connection(config);

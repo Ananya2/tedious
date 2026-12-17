@@ -1,376 +1,223 @@
-# Temporal transport contract and regression baseline
+# Temporal transport contract and migration
 
-Status: **AB#51031 implements exact `date`, `time` and `datetime2`;
-AB#51032 adds exact, offset-preserving `datetimeoffset` in this fork**.
-The requester approved implementation on 2026-12-04 with
-one shared `useNewTypes` switch, replacing the proposed temporal-only option.
-AB#51033 adds native legacy conversion and incorporates merged AB#51032.
-The requester approved removing the remaining millisecond-only legacy input
-restriction on 2026-12-14; finer inputs use native tick/minute conversion.
-The existing flag-off `Date` API and defaults are unchanged. Package publication,
-upstream integration and complete MVP/platform qualification are not implied.
+Status: local preparation for the temporal-only 21.0 proposal in
+[tediousjs/tedious#1865](https://github.com/tediousjs/tedious/issues/1865).
+The requester approved this alignment on 2026-12-17. This is not maintainer
+acceptance, an upstream contribution, package publication or full Prisma M12
+qualification. Numeric and JSON changes are outside this slice.
 
-## Scope and provenance
+## Runtime and breaking API
 
-- The implementation destination is `Ananya2/tedious`, explicitly selected by
-  the requester. It is not a private package registry or an authorization to
-  publish packages or contribute to `tediousjs/tedious`.
-- Baseline branch: `temporal/51030-contract-baseline` (merged).
-- Implementation branch: `temporal/51031-exact-transport`, based on
-  `c608c2dcd37c1cc2a9ed46f2af2acd4d840ff2d5`.
-- Offset branch: `temporal/51032-exact-datetimeoffset`, stacked on
-  `a8abc84b4be38aeeacee4be78efc1651834bc5ed` (PR #2).
-- Fork base: `61fb18413ed1a06799ae79a11f0466693ad20e86`, matching
-  `origin/master` when work began. The package identifies itself as
-  `tedious@0.0.0-dev`; it is not the Prisma consumer's released `20.3.8`.
-- Follow the existing TypeScript, Mocha, ESLint, declaration-build and MIT
-  attribution conventions. No repository-specific `AGENTS.md` was present.
-- Required families: `date`, `time(0..7)`, `datetime2(0..7)`,
-  `datetimeoffset(0..7)`. Legacy `datetime` and `smalldatetime` are separately
-  reviewable. Decimal is independently owned and is not a prerequisite.
-- Excluded: temporal tables, `rowversion`/`timestamp`, aliases, new ORM APIs,
-  catalog/DDL implementation, decimal changes and package publication.
+All six SQL temporal families use `globalThis.Temporal`. There is no opt-in
+flag, bundled runtime polyfill or Temporal namespace export from Tedious.
 
-The accompanying [evidence receipt](TEMPORAL_BASELINE_EVIDENCE.md) distinguishes
-source inspection, executable reproductions, public-contract feasibility and
-unverified integration requirements.
+- On Node 26+, use the native global.
+- On Node 22/24, install `temporal-polyfill` in the application and load
+  `temporal-polyfill/global` before using temporal values. Tedious does not
+  install, select or mutate the application's global implementation.
+- Applications constructing non-ISO/non-Gregorian calendar values need
+  `temporal-polyfill/full/global`; the basic entry point supports only ISO and
+  Gregorian calendars. The test bootstrap uses the full entry point to retain
+  non-ISO calendar normalization coverage on older runtimes.
+- Importing Tedious and using unrelated scalar types do not require Temporal.
+  Temporal parameter operations and non-null temporal decoding fail clearly
+  if it is unavailable; there is no fallback to `Date`.
+- Construct inputs with the same global Temporal implementation Tedious uses.
+  Instances from another implementation are not promised to interoperate.
 
-## Native API and remaining proposals
+```js
+async function main() {
+  if (typeof globalThis.Temporal === 'undefined') {
+    await import('temporal-polyfill/global');
+  }
+  const { Request, TYPES } = require('tedious');
+  // Inside the application's connected client:
+  const request = new Request('SELECT @value', (error) => {
+    if (error) console.error(error);
+    connection.close();
+  });
+  request.addParameter('value', TYPES.DateTime2,
+    Temporal.PlainDateTime.from('2026-12-04T12:34:56.1234567'), { scale: 7 });
+  connection.execSql(request);
+}
+main().catch((error) => { console.error(error); process.exitCode = 1; });
+```
 
-Use one connection option, `options.useNewTypes: boolean`, default `false`.
-This is the shared opt-in for new datatype representations, not a per-family
-flag. It implements the four modern types and two legacy types below; decimal
-and other migrations remain separate. It does not duplicate or alias upstream
-PR 1839's proposed read-only `decimalAsString` option. Omitted/false keeps today's
-accepted inputs, `Date` outputs, `useUTC` interpretation and sidecar behavior.
-Do not silently fix the legacy path as part of enabling the new path.
+CommonJS applications use an awaited dynamic import because the polyfill is
+ESM-only; synchronous `require` is unavailable on early Node 22 releases.
 
-With the option enabled:
+Migration from the internal evaluation API:
+
+1. Remove `options.useNewTypes` and `options.useUTC`; supplying either now
+   throws a migration error, including explicit false values.
+2. Replace imports of `Temporal` from Tedious with the global implementation.
+3. Replace temporal `Date`, string and fractional-sidecar inputs with the
+   appropriate Temporal class. Results are Temporal instances, not `Date`.
+4. Keep explicit precision metadata and distinguish missing values from SQL NULL.
+5. Requalify consuming packages before changing their dependency pins.
+6. This also breaks formerly default `Date` paths: `datetime`/`smalldatetime`
+   parameters now require TDS 7.3.A+, and temporal TVP/bulk-load columns are
+   refused rather than silently retaining the old representation. Support for
+   those transport features is outside this scalar-only slice.
 
 | SQL type | Parameter and result representation | Stored meaning |
 | --- | --- | --- |
-| `date` | `Temporal.PlainDate` | Calendar day; years 0001..9999 |
-| `time(p)` | `Temporal.PlainTime` | Time of day, exact to declared `p` |
-| `datetime2(p)` | `Temporal.PlainDateTime` | Local calendar fields, exact to `p` |
-| `datetimeoffset(p)` | Fixed-offset `Temporal.ZonedDateTime` | Instant and the supplied whole-minute offset |
-| `datetime` | `Temporal.PlainDateTime` input, including sub-millisecond fractions; SQL storage-value millisecond labels on output | Native 1/300-second tick identity, not exact rational ticks as nanoseconds |
-| `smalldatetime` | `Temporal.PlainDateTime` input, including sub-millisecond fractions; whole-minute output | Native SQL-compatible minute rounding |
+| `date` | `Temporal.PlainDate` | ISO calendar day, years 0001..9999 |
+| `time(p)` | `Temporal.PlainTime` | Exact time of day at declared precision |
+| `datetime2(p)` | `Temporal.PlainDateTime` | Exact calendar date and time |
+| `datetimeoffset(p)` | Fixed-offset `Temporal.ZonedDateTime` | Instant and supplied whole-minute offset |
+| `datetime` | `Temporal.PlainDateTime` | Rounded native 1/300-second ticks; SQL millisecond labels on output |
+| `smalldatetime` | `Temporal.PlainDateTime` | Rounded native minutes |
 
-Internal `DateTimeN` is supported only as nullable result metadata (length 4 or 8), not
-as a parameter type. Unrelated existing datatypes retain their behavior.
-
-Use `@js-temporal/polyfill@0.5.1` as the explicit module-scoped
-implementation on Node 24 and the other supported Node versions. Its published
-engine requirement is Node >=12 and its license is ISC. Import the same
-implementation regardless of whether a host provides native Temporal. Do not
-mutate `globalThis`, silently fall back to `Date`, or require Node 26.
-Tedious re-exports its `Temporal` namespace so callers can construct
-the exact supported classes without depending on package deduplication or an
-ambient native implementation. The dependency, export and declarations are now
-implemented for 51031 and reused unchanged by 51032. The external package retains its ISC license; no library
-internals are copied into Tedious.
-
-Enable the mode on a connection, then construct values with the exported
-implementation. For example, inside a connected client's request:
-
-```js
-const { Request, TYPES, Temporal } = require('tedious');
-// Configure that client's Connection with options: { useNewTypes: true }.
-const request = new Request('SELECT @value', (error) => {
-  if (error) console.error(error);
-  connection.close();
-});
-request.addParameter('value', TYPES.DateTime2,
-  Temporal.PlainDateTime.from('2026-12-04T12:34:56.1234567'), { scale: 7 });
-request.on('row', (columns) => console.log(columns[0].value.toString()));
-connection.execSql(request);
-```
-
-All new-mode temporal parameters retain the shared opt-in's TDS 7.3.A minimum,
-including the legacy types. Their native wire formats also exist on older
-protocols, but expanding the opt-in's protocol qualification is outside 51033.
-The flag-off legacy API retains its existing protocol behavior.
-A prepare call requires
-only parameter names, types and optional scales, not values; values are validated
-when executing it. Supply explicit `null` for an output parameter's initial
-value or a typed SQL NULL. Omitted execution values are not implicit NULLs.
-For prepared output parameters, pass an explicit null in the `execute` value
-map as well (for example, `{ outputValue: null }`).
-Invalid prepare declarations emit the request's `error` event asynchronously;
-they do not start an execution, change an active execution's state, or complete
-its callback or cancellation ownership.
-
-Accept instances of the selected implementation with the exact class for the
-SQL type. Reject strings, `Date`, plain objects, named-zone `ZonedDateTime`
-values (except the fixed `UTC` identifier) and wrong Temporal classes in the new mode; avoid implicit parsing or
-coercion. Application strings belong at the explicit Prisma codec boundary.
-Acceptance of other Temporal implementations is not promised by this proposal
-and must not be added through structural duck typing without a concrete need.
-
-`useUTC` has no effect on the new representations. No host timezone or DST
-rules enter calendar arithmetic, validation or serialization. SQL uses the ISO
-calendar: non-ISO Temporal calendar annotations preserve their underlying ISO
-day and are returned in the ISO calendar, not as stored calendar annotations.
-Fixed-offset zones are required for `datetimeoffset`; preserve the numeric offset, not the
-original spelling (`Z` and `+00:00` mean the same stored offset).
-Construct offset inputs with, for example,
-`Temporal.PlainDateTime.from('2024-01-01T00:15:00.1234567').toZonedDateTime('+05:30')`.
-`UTC` is accepted as fixed zero; all offset results use a numeric fixed zone
-such as `+05:30` or `+00:00`. IANA zones such as `Asia/Kolkata` are rejected
-even when their current offset would fit: their rules are not stored by SQL.
-
-The datetimeoffset TDS payload contains UTC day/time fields followed by signed
-offset minutes. The exact writer derives those UTC fields from the supplied
-instant, not the host timezone, and writes the supplied offset. Decoding applies
-that offset to the UTC fields, preserving both instant and local calendar fields.
-Tedious does not route the exact value through a `Date` or temporal text payload.
-The pinned Temporal polyfill internally uses `Date` for calendar arithmetic while
-retaining microseconds and nanoseconds separately; this is not a millisecond-only
-transport intermediary. Formatting a numeric `+HH:mm` zone identifier for the
-Temporal constructor is not string transport.
+`DateTimeN` is nullable result metadata of length 4 or 8, not a parameter type.
+No host timezone or DST interpretation enters serialization. Non-ISO calendar
+annotations preserve their underlying ISO day and return as ISO values.
+`datetimeoffset` accepts numeric fixed zones and UTC, not IANA zones.
 
 ## Precision, ranges and validation
 
-- `scale` is the SQL fractional-second precision for `time`, `datetime2` and
-  `datetimeoffset`. It must be an integer from 0 through 7. New-mode
-  default for the implemented types: 7, including typed nulls; an explicit 0 remains 0. Precision metadata
-  is separate from the Temporal value, which does not retain declared scale.
-- For the three fractional exact types (`time`, `datetime2`, `datetimeoffset`), nanoseconds must be divisible by
-  `10 ** (9 - scale)`. Reject excess precision rather than truncating, rounding,
-  carrying into another day or inferring scale from a string.
-- Valid `date`/`datetime2` local dates are 0001-01-01 through 9999-12-31.
-  `time(p)` is 00:00:00 through the final representable fraction before
-  24:00:00. Reject leap-second strings during application parsing; Temporal
-  coercion that would constrain them is not validation.
-- `datetimeoffset` requires a whole-minute offset in -14:00 through +14:00.
-  Both the local date-time and the corresponding UTC date-time must be in
-  0001..9999. Equal instants with different offsets remain distinct values.
-- `null` is a typed SQL NULL. In the proposed exact native mode, reject
-  `undefined`; the existing flag-off nullish behavior is unchanged. At the ORM
-  boundary, omitted/missing is distinct from explicit null and follows the
-  existing public contract rather than being silently converted to null.
-- Reject invalid class, range, scale, offset and nonrepresentable precision at
-  the owning input boundary before that operation writes request bytes, where
-  knowable. Normal RPC validation retains the existing parameter-named
-  `RequestError` (`EPARAM`) and cause. Prepared resolution and writer failures
-  use parameter-named `InputError` with the original cause; no parallel error
-  hierarchy is introduced.
-- Server values with impossible metadata/ranges must produce explicit decode
-  errors, never clipped values. Metadata validation also applies to nulls
-  omitted by an NBC bitmap and to encrypted temporal PLP wrappers.
-  Existing request error/completion and connection
-  discard rules still apply. Prove safe reuse or explicit discard in later
-  native integration tests; this slice does not redesign connection lifecycle.
+- For `time`, `datetime2` and `datetimeoffset`, scale is an integer 0..7,
+  defaulting to 7 even for nulls. Reject excess fractional precision rather
+  than rounding or truncating it: nanoseconds must divide by `10 ** (9-scale)`.
+- Calendar values are limited to years 0001..9999. `datetimeoffset` additionally
+  requires both local and UTC dates to fit, with a whole-minute offset in
+  -14:00..+14:00. Equal instants with different offsets retain those offsets.
+- The `datetimeoffset` wire payload stores UTC day/time fields followed by the
+  signed offset. Do not substitute local fields, host offsets or temporal text.
+- Accept explicit typed `null`, not `undefined`, strings, `Date`, plain objects
+  or a Temporal class that does not match the SQL type. Prepared declarations
+  need no value; validate actual values at execution. Output initial values
+  and prepared output execution maps require explicit nulls.
+- Preserve existing parameter-named RequestError/InputError causes. Invalid
+  inputs fail before request dispatch or consumption of earlier streamed values.
+  Failed prepare validation must not complete or alter another active execution.
+- Validate metadata even for bitmap nulls and encrypted wrappers. Impossible
+  ranges/lengths/scales fail explicitly; corrupt responses follow existing
+  connection-discard rules rather than attempting to resume parsing.
+  A missing global during non-null temporal decoding also fails through the
+  parser/socket-error path and closes the connection; load the application
+  polyfill before issuing queries that can return temporal values.
 
-Use integer calendar days and integer scaled time units on the exact path.
-The maximum `time(7)` count, 863999999999, is within JavaScript's safe integer
-range. Do not route exact input through `Date.parse`, millisecond-only carriers
-or the legacy fractional sidecar properties.
+### Legacy SQL storage conversion
 
-### Legacy types: a different conversion contract (51033)
+`datetime` and `smalldatetime` accept sub-millisecond Temporal inputs; neither
+stores those fractions unchanged. For `N` integer nanoseconds since midnight,
+compute datetime ticks as `floor((3*N + 5,000,000) / 10,000,000)` using BigInt.
+Round ties upward and handle day carry before range validation.
 
-`datetime` has 300 ticks per second. Results use SQL's millisecond display
-labels `.000`, `.003`, `.007`, etc.; serializing a decoded value must reproduce
-its native tick. Native inputs, including microsecond/nanosecond fields, round
-to the nearest tick, with exact half-tick ties rounded upward.
-Handle day carry before range validation; reject rounded values outside
-1753-01-01 through 9999-12-31 23:59:59.997. Do not claim that a finite decimal
-nanosecond representation exactly expresses every 1/300-second tick.
-Thus `.998` on the last day becomes `.997`, but `.999` overflows and is rejected.
-A value immediately before the lower bound may round into the stored range.
+`datetime` results use SQL's millisecond tick labels `.000`, `.003`, `.007`,
+etc. Re-encoding a result must reproduce its tick; those labels are not exact
+nanosecond representations of 1/300 second. The stored range is 1753-01-01
+through 9999-12-31 23:59:59.997. On the last day `.998` rounds to `.997`,
+whereas `.999` overflows and is rejected.
 
-`smalldatetime` uses SQL-compatible rounding of native inputs to stored minutes.
-The conversion-oracle fixtures must distinguish 29.998 from 29.999 seconds,
-include 12:00:45, and verify midnight carry and overflow at
-2079-06-06. The stored range starts at 1900-01-01. Finer inputs first round to
-`datetime` ticks, then to the nearest stored minute, with half-minute ties up.
-Thus 29.998333333 seconds rounds down, but 29.998333334 rounds up.
-Both types accept `.1234567`; neither stores seven fractional digits unchanged.
-For `N` integer nanoseconds since midnight, the tick count is exactly
-`floor((3*N + 5,000,000) / 10,000,000)`, evaluated with BigInt before conversion
-to a safe integer tick count. There is no preliminary millisecond truncation.
+For `smalldatetime`, round first to datetime ticks and then to minutes.
+29.998 seconds rounds down, 29.999 and 45 seconds round up. The finer boundary
+is between 29.998333333 and 29.998333334 seconds. Handle midnight carry and
+reject overflow past 2079-06-06; the stored range starts at 1900-01-01.
+Native datetime-to-smalldatetime conversion is the oracle, not a direct
+datetime2 cast, which has different conversion semantics.
 
-The millisecond oracle is native `DATETIMEFROMPARTS`, followed by conversion from
-`datetime` to `smalldatetime` for minute rounding. SQL Server 2022 and 2025
-agree: 29.998 seconds rounds down, 29.999 and 45 seconds round up, with carry
-before stored-range validation. A direct `datetime2` cast is **not** an
-equivalent oracle: it uses a different minute boundary and can saturate the
-maximum `datetime` value. The native contract explicitly rejects rounded
-overflow rather than reproducing that saturation. SQL `DATEPART(millisecond)`
-can expose the truncated underlying fraction (for example 996 for the `.997`
-display label), so storage verification uses native binary values, not that
-display-component proxy.
+The existing live suite uses native binary values and numeric constructors
+to witness tick identity, every subsecond tick boundary and rounding carry.
+Below 100ns it uses bounded numeric fractional-day witnesses; integral-ms
+ties use DATETIMEFROMPARTS to avoid floating conversion bias. These are test
+oracles, not production casts or a general float conversion contract.
 
-For finer-input witnesses, the live suite converts numeric `DATETIME2FROMPARTS`
-100ns fractions to `datetime` first, then to `smalldatetime`. Below 100ns,
-native numeric fractional-day conversion at the 1900 epoch independently
-witnesses tick-boundary neighbors before integer seconds/days are added.
-Floating-day conversion can bias exact half-tick ties downward, so those ties
-(always integral milliseconds) instead use `DATETIMEFROMPARTS`. These are
-test-only, bounded oracles, not production casts or a general float conversion
-contract. Every one of 300 subsecond tick boundaries has neighboring witnesses.
-The rational rule extends those witnesses to Temporal's integer nanoseconds;
-SQL's datetime2 constructor alone cannot witness sub-100ns precision.
+## Supported paths and exclusions
 
-Conversion uses integer day/tick/minute arithmetic and Temporal calendar
-operations only. There is no `Date`, temporal text, parsing or fractional
-sidecar intermediary. Fixed and nullable results validate native ranges.
-Nullable metadata must declare length 4 or 8 even for nulls; non-null body
-lengths must match that declaration. Legacy
-`sql_variant` subtypes require zero property bytes and exactly 4 or 8 data bytes.
+Scalar RPC, prepared execution, ROW/NBCROW decoding and output parameters
+use the existing resolve/write and shared value-parser boundaries. Non-null
+temporal `sql_variant` results retain per-value `metadata.variantMetadata`
+with their stored `type` and modern `scale`; outer/shared column metadata is
+unchanged. Null variants have no subtype to report. Variant parameter binding
+remains unimplemented.
 
-The Prisma exact-value boundary instead rejects any legacy input whose value
-would change in storage. For `datetime`, equality means the canonical SQL
-millisecond tick label survives encode/decode, not that `.003` is an exact
-nanosecond representation of 1/300 second. For `smalldatetime`, inputs must
-already be whole minutes. Rejecting an inexact input is not a substitute for
-fixing native Tedious conversion. Neither legacy fix may change the default
-`Date` behavior without a separately approved compatibility decision.
+Temporal bulk-load, TVP and Always Encrypted paths remain explicitly refused
+at their existing preflight boundaries. This slice does not implement or
+qualify those features. Other datatype behavior is unchanged.
 
-## Transport-path audit and implementation gates
+The internal scalar parameter contract still requires TDS 7.3.A or later for
+all six families; older protocols fail before dispatch. The live suite honors
+`TEDIOUS_TDS_VERSION` and checks negotiation rather than silently testing 7.4.
+Parameter/RPC success fixtures use the same minimum; dedicated older-protocol
+cases verify explicit rejection and subsequent connection reuse.
 
-The status below applies to `date`, `time`, `datetime2`, `datetimeoffset`, `datetime` and
-`smalldatetime` on this branch.
+The proposed compileWriter refactor
+[tediousjs/tedious#1780](https://github.com/tediousjs/tedious/pull/1780)
+was still open on 2026-12-17. This branch retains the current resolve/write
+contract; it does not invent or vendor the unmerged interface.
 
-| Path | Current owning boundary | 51031/51032/51033 disposition |
-| --- | --- | --- |
-| RPC and prepared parameters | `resolveParameter`, `RpcRequestPayload`, type writers | Supported; exact class/metadata validation before execution, including prepared declarations and typed nulls |
-| Row / NBC row results | Shared `readValue` via token readers | Supported; byte-at-a-time token tests exercise the shared route |
-| Output parameters | `ReturnValueTokenReader` also calls `readValue` | Supported; live procedure outputs, nulls and scale-7 precision tested |
-| `sql_variant` results | Variant dispatch in `value-parser.ts` | Exact values and per-value temporal subtype/scale metadata supported for the six implemented subtypes; scale/length/property validation remains explicit |
-| `sql_variant` parameters | Currently explicitly unimplemented | Remain refused; do not introduce implicit string transport |
-| Bulk load | Column registration | Temporal columns refused at `addColumn`, before request execution |
-| TVP | `tvp.ts` resolves the table before iterating rows | Temporal columns refused before execution or consuming streamed rows |
-| Always Encrypted temporal paths | Parameter resolution and result metadata | Refused when temporal encryption is requested/identified; no encryption qualification claimed |
+## Provenance and evidence boundaries
 
-The legacy `resolveParameter` adapter intentionally does not pass connection options
-to legacy `validate`; TVP cells also call `validate` without options. Merely
-adding an option to a writer cannot implement this contract. Keep the new
-validation at the existing owning boundary. 51031/51032 dispatch the four exact
-types at the shared `resolveParameter` boundary without changing that legacy
-adapter; bulk/TVP paths remain explicit. No connection-lifecycle abstraction is
-added. Invalid input is rejected before dispatch and live tests prove subsequent
-connection reuse. Malformed results use the existing parser-error/socket-error
-path, which discards the connection rather than trying to resume a corrupt
-TDS response.
-The 51034 lifecycle audit additionally covers malformed original responses
-after cancellation, not only malformed attention acknowledgements. Cleanup
-handlers are initialized before that early state transition.
+This evolves Ananya2/tedious's AB#51031 exact modern transport, AB#51032 offset
+handling, AB#51033 native legacy conversion, per-value variant metadata and
+correctness fixes, starting at finer-input commit `0f4fc9d2`. Earlier evaluation
+decisions used a shared opt-in and module-scoped polyfill; the requester
+superseded those API choices for this branch. Existing MIT attribution remains
+unchanged; no polyfill implementation is copied or distributed by Tedious.
+Historical [baseline evidence](TEMPORAL_BASELINE_EVIDENCE.md) and AB#51034
+installed-package receipts apply only to their original source/artifact bytes.
 
-The live temporal suite honors `TEDIOUS_TDS_VERSION` (or the configured version,
-defaulting to 7.4) and checks the negotiated version. On 7.3.A, 7.3.B and 7.4 it
-runs native temporal transport cases. On 7.1/7.2 it instead verifies explicit
-parameter rejection and subsequent connection reuse; it does not silently
-substitute 7.4 for an unsupported protocol.
+The Prisma consumer retains its target-owned canonical strings and driver
+conversion responsibility. This branch does not change or qualify that
+consumer, its dependency pin, generated typing, migrations or model APIs.
+Adopting this breaking native API requires separate coordinated integration.
 
-### sql_variant precision scope
+Use the existing temporal unit/integration suites, normal build, declarations,
+lint and installed-consumer checks. Test native global Temporal and an
+application-loaded global polyfill separately, including missing-runtime errors.
+The polyfill is a development/test dependency only.
 
-A `sql_variant` column's metadata describes the variant container, not the
-subtype of each row. The embedded temporal scale is validated and used to
-decode the exact value. With `useNewTypes: true`, non-null temporal variants
-also expose `column.metadata.variantMetadata`:
+Windows, Linux and macOS client evidence, Node versions, SQL Server 2022/2025,
+Windows/Linux SQL hosts, Azure SQL, authentication and production TLS remain
+separate qualification claims. Earlier evaluation results do not qualify this
+replacement API. No commit, push, PR, publication or ADO state change is implied.
 
-- `type`: the existing Tedious datatype object for the stored subtype, such
-  as `TYPES.Time` or `TYPES.DateTimeOffset`.
-- `scale`: the declared scale from 0 through 7 for `time`, `datetime2` and
-  `datetimeoffset`. It is `undefined` for the fixed-precision `date`,
-  `datetime` and `smalldatetime` subtypes; their precision follows the type.
+### Local verification, 2026-12-18
 
-The outer `metadata.type` remains `TYPES.Variant`, and `metadata.scale`
-remains the container's scale (`undefined`). Row metadata is copied only
-when per-value metadata is present. Shared `columnMetadata` is never mutated,
-and previously delivered rows retain their own subtype and scale.
+Windows x64, Node 26.13.0, using the native global:
 
-The value itself remains the exported Temporal instance. Equal values stored
-as `time(2)` and `time(7)` remain equal as values, but their nested metadata
-distinguishes scales 2 and 7. Consumers can format using that scale without
-an extra `SQL_VARIANT_PROPERTY` query, inferred precision or string transport.
-Declared scale cannot be recovered from the Temporal value alone.
+| Check | Result |
+| --- | --- |
+| `npm run lint` (ESLint and TypeScript) | Passed |
+| `npm test -- --reporter dot` | 855 passing after integration with fork master `13bc0ff5`, including independent-review regression follow-ups |
+| `npm run build` (JavaScript and declarations) | Passed |
+| `npm exec -- mocha --forbid-only test/integration/temporal-test.ts --reporter dot` | 65 passing on each of Linux SQL Server 2022 and 2025, TDS 7.4 |
+| Fresh installed tarball TypeScript fixture | Passed without a runtime polyfill dependency |
+| `installed-consumer.js` against the fresh tarball | 113 counted checks per server, including retained finer-input/native-binary fixtures from the current master; SQL 2022 16.0.4325.4 and SQL 2025 17.0.5035.5 |
 
-`variantMetadata` is absent for SQL NULL, non-temporal variants and flag-off
-results. A null variant has no embedded subtype or scale to report.
-Non-temporal variant metadata, including Decimal, is not expanded by this
-temporal feature.
-Opt-in decoding explicitly rejects lengths smaller than the variant header
-and unknown base type IDs. Temporal properties, scales, lengths and ranges
-must validate before per-value metadata is delivered.
+The awaited-ESM-loader follow-up was rerun on SQL Server 2022 with the updated
+harness: 113 checks with native Temporal and 113 with both native Temporal and
+synchronous ESM `require` disabled. The SQL Server 2025 receipt above applies
+to the earlier harness. These controlled Node 26 runs reproduce the early-Node
+ESM-loading restriction; they are not actual Node 22.0..22.11 execution evidence.
 
-The same per-value metadata is retained on a received temporal variant
-`RETURNVALUE` token. This does not enable `sql_variant` parameter binding:
-input and output parameters declared with `TYPES.Variant` remain unimplemented.
-Synthetic output-token coverage is distinct from live public parameter
-binding qualification.
+The unit suite also tests missing Temporal and an application-loaded global
+polyfill in an isolated process, plus UTC/Kolkata/Los_Angeles subprocesses.
+Those are not Node 22/24 execution receipts. Live tests used owned disposable
+Linux containers, SQL-password authentication and encrypted localhost transport
+with explicit self-signed-certificate trust. All owned SQL fixture containers
+were removed afterward. Linux/macOS clients, older Node runtimes,
+production TLS, Azure SQL and downstream Prisma integration are unverified
+for this candidate. No full-MVP or release-readiness claim follows.
 
-## Prisma boundary and dependency gates
+The three new development-package lock entries use public npm tarball URLs
+and SHA-512 digests verified against their exact trusted-mirror tarballs.
+Direct public-registry access from this machine failed TLS negotiation, so a
+fresh public-network `npm ci` remains unverified. No TLS verification or
+managed registry configuration was changed.
 
-Keep target-owned canonical strings, precision metadata and codecs separate
-from adapter typed bindings and driver Temporal conversion. Preserve seven
-digits and the stored numeric offset through public exports; do not reuse an
-unchanged six-digit, UTC-normalizing helper, copy framework internals or add
-a shared Prisma target branch.
+Independent read-only Rubber Duck review completed, including the final
+regressions. Lock portability and non-temporal TVP preservation findings were
+corrected; missing-runtime connection discard is now documented and tested.
+No blocking findings remain. The review was static inspection with limited
+local probes, not a separate execution of the reported test suites.
 
-Proposed canonical text is `YYYY-MM-DD` for `date`, `HH:mm:ss[.fraction]`
-for `time(p)`, `YYYY-MM-DDTHH:mm:ss[.fraction]` for `datetime2(p)`, and that
-date-time followed by `+HH:mm` or `-HH:mm` for `datetimeoffset(p)`. Fractions
-have exactly `p` digits (no decimal point at `p=0`); UTC is `+00:00`.
-Normalize equivalent zero-offset spellings, not the value to UTC. The declared
-precision remains explicit metadata. A target-owned codec must validate
-calendars, ranges and precision before accepting canonical text, rather than
-relying on a permissive Temporal parser. Legacy canonical forms use three
-millisecond label digits for `datetime` and whole-minute fields for
-`smalldatetime`; exact-value acceptance must be tested separately from text
-round-tripping.
+## References
 
-The public-contract proof establishes feasibility only. It does not qualify
-Tedious transport, generated application types, installed-consumer behavior,
-SQL execution, migrations or cross-platform parity. S08/G0 prerequisite
-evidence must be valid at the selected consumer revision before integration.
-An existing unrelated dirty consumer worktree is not modified or qualified by
-this slice.
-
-## Review and next-slice approval
-
-The requester approved the modern-type implementation with these decisions:
-
-1. Shared `useNewTypes`, unchanged defaults and strict class inputs.
-2. Explicit pinned polyfill import, no global mutation, and a `Temporal`
-   namespace re-export for constructor/type interoperability.
-3. Default scale 7 in the new mode, exact rejection for modern types, and the
-   null/undefined distinction.
-4. The supported/refused modern-type path matrix and preflight guarantees.
-
-The requester also approved fixed-offset `ZonedDateTime` implementation in 51032.
-After PR #5, the requester approved retaining per-value temporal variant
-subtype/scale metadata without changing the Temporal value representation.
-On 2026-12-14 the requester explicitly approved the bounded 51033 finer-input
-implementation, not acceptance of the earlier millisecond-only restriction.
-51033 implements native legacy rounding, not Prisma's exact-value rejection.
-The source/evidence update does not qualify a replacement installed package:
-changed package bytes require a new immutable identity and fresh qualification
-before consumption. Earlier 51034 receipts apply only to their original bytes.
-
-AB#51031 implements modern exact transport; AB#51032 builds
-offset preservation on it. AB#51033 implements native legacy conversion,
-including finer inputs, and need not wait for offsets.
-AB#51034 qualifies an immutable package and independent
-review. AB#51035 integrates it into Prisma. AB#51036 requires separate upstream
-contribution authorization. Package publication, new PRs and ADO state changes
-are not implicit in pushing this baseline branch.
-
-Live SQL Server 2022/2025 tests, Node 22/24/26 behavior as applicable,
-UTC/Kolkata/Los_Angeles subprocesses, and Windows/Linux/macOS client evidence
-remain separate requirements. A passing synthetic probe is not full M12
-support, and an intentional red regression is not a completed native fix.
-
-## Semantic references
-
-- [MS-TDS specification](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-tds/):
-  native temporal layouts and scale metadata.
-- [SQL Server date/time types](https://learn.microsoft.com/en-us/sql/t-sql/data-types/date-and-time-types-transact-sql):
-  supported ranges and storage precision.
-- [SQL Server smalldatetime](https://learn.microsoft.com/en-us/sql/t-sql/data-types/smalldatetime-transact-sql):
-  documented 29.998/29.999-second conversion boundary.
-- [SQL Server datetimeoffset](https://learn.microsoft.com/en-us/sql/t-sql/data-types/datetimeoffset-transact-sql):
-  local/UTC range validation and numeric offset.
-- [Temporal polyfill](https://www.npmjs.com/package/@js-temporal/polyfill/v/0.5.1):
-  proposed dependency; no dependency or licensing change is made by this slice.
+- [MS-TDS layouts](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-tds/)
+- [SQL Server date/time types](https://learn.microsoft.com/en-us/sql/t-sql/data-types/date-and-time-types-transact-sql)
+- [SQL Server smalldatetime](https://learn.microsoft.com/en-us/sql/t-sql/data-types/smalldatetime-transact-sql)
+- [SQL Server datetimeoffset](https://learn.microsoft.com/en-us/sql/t-sql/data-types/datetimeoffset-transact-sql)
+- [Application global polyfill](https://www.npmjs.com/package/temporal-polyfill)

@@ -4,6 +4,7 @@ import { typeByName as TYPES } from '../../src/data-type';
 import Connection from '../../src/connection';
 import Request from '../../src/request';
 import { debugOptionsFromEnv } from '../helpers/debug-options-from-env';
+import { isTemporalType } from '../../src/data-types/temporal';
 
 import defaultConfig from '../config';
 
@@ -66,6 +67,11 @@ describe('RPC test', function() {
   }
 
   function testProc(done: Mocha.Done, type: DataType, typeAsString: string, value: unknown) {
+    if (isTemporalType(type.name) && process.env.TEDIOUS_TDS_VERSION && process.env.TEDIOUS_TDS_VERSION < '7_3_A') {
+      done();
+      return;
+    }
+
     const request = new Request('#test_proc', function(err) {
       assert.ifError(err);
 
@@ -84,8 +90,9 @@ describe('RPC test', function() {
     });
 
     request.on('row', function(columns) {
-      if (value instanceof Date) {
-        assert.strictEqual(columns[0].value.getTime(), value.getTime());
+      if (value instanceof Temporal.PlainDateTime) {
+        assert.instanceOf(columns[0].value, Temporal.PlainDateTime);
+        assert.strictEqual(columns[0].value.toString(), value.toString());
       } else {
         assert.strictEqual(columns[0].value, value);
       }
@@ -106,6 +113,11 @@ select @param\
   }
 
   function testProcOutput(done: Mocha.Done, type: DataType, typeAsString: string, value: unknown) {
+    if (isTemporalType(type.name) && process.env.TEDIOUS_TDS_VERSION && process.env.TEDIOUS_TDS_VERSION < '7_3_A') {
+      done();
+      return;
+    }
+
     const request = new Request('#test_proc', function(err) {
       assert.ifError(err);
 
@@ -113,7 +125,7 @@ select @param\
     });
 
     request.addParameter('paramIn', type, value);
-    request.addOutputParameter('paramOut', type);
+    request.addOutputParameter('paramOut', type, null);
 
     request.on('doneProc', function(rowCount, more, returnStatus) {
       assert.isFalse(more);
@@ -126,8 +138,9 @@ select @param\
 
     request.on('returnValue', function(name, returnValue, metadata) {
       assert.strictEqual(name, 'paramOut');
-      if (value instanceof Date && returnValue instanceof Date) {
-        assert.strictEqual(returnValue.getTime(), value.getTime());
+      if (value instanceof Temporal.PlainDateTime) {
+        assert.instanceOf(returnValue, Temporal.PlainDateTime);
+        assert.strictEqual(returnValue.toString(), value.toString());
       } else {
         assert.strictEqual(returnValue, value);
       }
@@ -206,7 +219,7 @@ set @paramOut = @paramIn\
       done,
       TYPES.SmallDateTime,
       'smalldatetime',
-      new Date('December 4, 2011 10:04:00')
+      Temporal.PlainDateTime.from('2011-12-04T10:04:00')
     );
   });
 
@@ -219,7 +232,7 @@ set @paramOut = @paramIn\
       done,
       TYPES.DateTime,
       'datetime',
-      new Date('December 4, 2011 10:04:23')
+      Temporal.PlainDateTime.from('2011-12-04T10:04:23')
     );
   });
 
@@ -272,7 +285,7 @@ set @paramOut = @paramIn\
       done,
       TYPES.SmallDateTime,
       'smalldatetime',
-      new Date('December 4, 2011 10:04:00')
+      Temporal.PlainDateTime.from('2011-12-04T10:04:00')
     );
   });
 
@@ -285,7 +298,7 @@ set @paramOut = @paramIn\
       done,
       TYPES.DateTime,
       'datetime',
-      new Date('December 4, 2011 10:04:23')
+      Temporal.PlainDateTime.from('2011-12-04T10:04:23')
     );
   });
 

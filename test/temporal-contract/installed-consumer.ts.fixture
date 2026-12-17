@@ -1,6 +1,7 @@
-import { Connection, Request, Temporal, TYPES, type ConnectionConfiguration } from 'tedious';
+/// <reference lib="esnext.temporal" />
+import { Connection, Request, TYPES, type ConnectionConfiguration } from 'tedious';
 
-const options: ConnectionConfiguration = { server: 'localhost', options: { useNewTypes: true } };
+const options: ConnectionConfiguration = { server: 'localhost' };
 const connection = new Connection(options);
 const request = new Request('SELECT @p', (error) => { if (error) throw error; });
 const date: Temporal.PlainDate = Temporal.PlainDate.from('2024-02-29');

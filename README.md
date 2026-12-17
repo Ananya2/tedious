@@ -95,21 +95,26 @@ validation in this mode. See the
 ## Documentation
 More documentation and code samples are available at [tediousjs.github.io/tedious/](https://tediousjs.github.io/tedious/)
 
-This fork provides an opt-in `options.useNewTypes` API for exact `date`, `time`
-and `datetime2` transport, offset-preserving `datetimeoffset`, plus native
-`datetime` tick and `smalldatetime` minute
-conversion, using the exported `Temporal` namespace. Legacy inputs accept
-sub-millisecond fractions, rounded to native ticks/minutes rather than truncated.
-It defaults to `false`; existing `Date` behavior is unchanged. See the
-[exact datatype contract](TEMPORAL_CONTRACT.md) for usage and supported paths.
-Changed source requires a newly identified and qualified package before consumption;
-historical package receipts do not qualify it. This is not yet a published
-upstream Tedious feature.
+This fork prepares the proposed 21.0 breaking temporal API: all six SQL
+date/time families use `globalThis.Temporal` by default. `useNewTypes`,
+`useUTC`, JavaScript `Date` inputs and fractional sidecars are removed.
+Tedious neither bundles nor exports a Temporal implementation. Node 26+
+provides Temporal; applications on Node 22/24 must load
+`temporal-polyfill/global` before using temporal values. Other data types do
+not require Temporal.
+
+The scalar transport preserves exact `date`, `time` and `datetime2` values,
+the stored `datetimeoffset` offset, and native `datetime` tick and
+`smalldatetime` minute conversion, including finer fractional inputs. See the
+[temporal contract and migration guide](TEMPORAL_CONTRACT.md) for supported
+paths and explicit exclusions. This is local preparation, not an accepted
+upstream design or a published release. Changed source requires a newly
+identified and qualified package before consumption.
 Non-null temporal `sql_variant` results also include
 `column.metadata.variantMetadata`, with the stored Tedious `type` and the
 declared `scale` for `time`, `datetime2` and `datetimeoffset`. Values remain
 Temporal instances; shared column metadata is unchanged. The field is absent
-for nulls, non-temporal variants and flag-off results.
+for nulls and non-temporal variants.
 
 ### Token acquisition cancellation
 

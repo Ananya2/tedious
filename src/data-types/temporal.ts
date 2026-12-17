@@ -1,44 +1,11 @@
 import type WritableTrackingBuffer from '../tracking-buffer/writable-tracking-buffer';
-import { Temporal } from '@js-temporal/polyfill';
 import { type ParameterData } from '../data-type';
 
-const MILLISECONDS_PER_DAY = 86_400_000;
-
-/**
- * The number of days from 1970-01-01 to the given date in the proleptic
- * Gregorian calendar. `month` is 1-based.
- *
- * Uses `setUTCFullYear` rather than `Date.UTC`, because `Date.UTC` maps
- * years 0-99 to 1900-1999.
- */
-export function epochDay(year: number, month: number, day: number): number {
-  const date = new Date(0);
-  const time = date.setUTCFullYear(year, month - 1, day);
-  if (Number.isNaN(time)) {
-    throw new TypeError('Invalid date.');
+export function getTemporal(): typeof Temporal {
+  if (typeof globalThis.Temporal === 'undefined') {
+    throw new TypeError('Temporal is required for SQL date/time values. Use Node.js 26+ or load temporal-polyfill/global before using temporal types.');
   }
-  return time / MILLISECONDS_PER_DAY;
-}
-
-const YEAR_ONE = epochDay(1, 1, 1);
-
-/**
- * A `Date` that may carry the sub-millisecond part of a `time`, `datetime2`
- * or `datetimeoffset` value, as the value parser produces it.
- */
-export interface TemporalValue extends Date {
-  nanosecondDelta?: number;
-}
-
-/**
- * The number of days from 0001-01-01 to the calendar date of `value`.
- */
-export function daysSinceYearOne(value: Date, useUTC: boolean): number {
-  const days = useUTC ?
-    epochDay(value.getUTCFullYear(), value.getUTCMonth() + 1, value.getUTCDate()) :
-    epochDay(value.getFullYear(), value.getMonth() + 1, value.getDate());
-
-  return days - YEAR_ONE;
+  return globalThis.Temporal;
 }
 
 /**
@@ -63,45 +30,27 @@ export function timeLength(scale: number | undefined): number {
   }
 }
 
-/**
- * Writes the time of day of `value` as the number of 10^-scale second
- * intervals since midnight, in `timeLength(scale)` bytes.
- */
-export function writeTimeOfDay(buffer: WritableTrackingBuffer, value: TemporalValue, scale: number, useUTC: boolean): void {
-  let timestamp = useUTC ?
-    ((value.getUTCHours() * 60 + value.getUTCMinutes()) * 60 + value.getUTCSeconds()) * 1000 + value.getUTCMilliseconds() :
-    ((value.getHours() * 60 + value.getMinutes()) * 60 + value.getSeconds()) * 1000 + value.getMilliseconds();
-
-  timestamp = timestamp * Math.pow(10, scale - 3);
-  timestamp += (value.nanosecondDelta != null ? value.nanosecondDelta : 0) * Math.pow(10, scale);
-  timestamp = Math.round(timestamp);
-
-  switch (scale) {
-    case 0:
-    case 1:
-    case 2:
-      buffer.writeUInt24LE(timestamp);
-      break;
-    case 3:
-    case 4:
-      buffer.writeUInt32LE(timestamp);
-      break;
-    case 5:
-    case 6:
-    case 7:
-      buffer.writeUInt40LE(timestamp);
-  }
-}
-
-export type NewTemporalType = 'Date' | 'Time' | 'DateTime2' | 'DateTimeOffset';
+export type TemporalType = 'Date' | 'Time' | 'DateTime2' | 'DateTimeOffset';
 export type LegacyTemporalType = 'DateTime' | 'SmallDateTime';
-type NewTemporalValue = Temporal.PlainDate | Temporal.PlainTime | Temporal.PlainDateTime | Temporal.ZonedDateTime;
-const FIRST_DATE = new Temporal.PlainDate(1, 1, 1);
+type TemporalValue = Temporal.PlainDate | Temporal.PlainTime | Temporal.PlainDateTime | Temporal.ZonedDateTime;
 const LAST_DAY = 3652058;
-const LEGACY_EPOCH = new Temporal.PlainDate(1900, 1, 1);
 
 export function isTemporalType(name: string): boolean {
   return ['Date', 'Time', 'DateTime2', 'DateTimeOffset', 'DateTime', 'SmallDateTime', 'DateTimeN'].includes(name);
+}
+
+export function hasTemporalColumns(value: unknown): boolean {
+  if (typeof value !== 'object' || value === null || !('columns' in value) || !Array.isArray(value.columns)) {
+    return false;
+  }
+  return value.columns.some((column: unknown) => {
+    if (typeof column !== 'object' || column === null || !('type' in column)) {
+      return false;
+    }
+    const type = column.type;
+    return typeof type === 'object' && type !== null && 'name' in type &&
+      typeof type.name === 'string' && isTemporalType(type.name);
+  });
 }
 
 export function validateTemporalScale(scale: unknown): number {
@@ -122,7 +71,7 @@ function validateOffsetMinutes(minutes: number): void {
   }
 }
 
-export function resolveNewTemporal(name: string, value: unknown, scale?: number): ParameterData<NewTemporalValue | null> {
+export function resolveTemporal(name: string, value: unknown, scale?: number): ParameterData<TemporalValue | null> {
   if (name === 'DateTimeN') {
     throw new TypeError('DateTimeN is a result metadata type, not a supported temporal parameter type.');
   }
@@ -130,6 +79,7 @@ export function resolveNewTemporal(name: string, value: unknown, scale?: number)
     const parts = legacyTemporalParts(name, value);
     return { value: parts === null ? null : parts.value };
   }
+  const Temporal = getTemporal();
   const resolvedScale = name === 'Date' ? undefined : validateTemporalScale(scale === undefined ? 7 : scale);
   if (value === null) {
     return name === 'Date' ? { value: null } : { value: null, scale: resolvedScale };
@@ -139,7 +89,7 @@ export function resolveNewTemporal(name: string, value: unknown, scale?: number)
     name === 'Time' ? Temporal.PlainTime :
       name === 'DateTimeOffset' ? Temporal.ZonedDateTime : Temporal.PlainDateTime;
   if (!(value instanceof constructor)) {
-    throw new TypeError(`${name} requires an instance of the exported Temporal.${constructor.name}, or null.`);
+    throw new TypeError(`${name} requires an instance of globalThis.Temporal.${constructor.name}, or null.`);
   }
 
   if (value instanceof Temporal.ZonedDateTime) {
@@ -171,13 +121,14 @@ export function resolveNewTemporal(name: string, value: unknown, scale?: number)
 }
 
 function legacyTemporalParts(name: LegacyTemporalType, value: unknown) {
+  const Temporal = getTemporal();
   if (value === null) {
     return null;
   }
   if (!(value instanceof Temporal.PlainDateTime)) {
-    throw new TypeError(`${name} requires an instance of the exported Temporal.PlainDateTime, or null.`);
+    throw new TypeError(`${name} requires an instance of globalThis.Temporal.PlainDateTime, or null.`);
   }
-  let days = LEGACY_EPOCH.until(value.toPlainDate().withCalendar('iso8601'), { largestUnit: 'day' }).days;
+  let days = new Temporal.PlainDate(1900, 1, 1).until(value.toPlainDate().withCalendar('iso8601'), { largestUnit: 'day' }).days;
   // Round nanoseconds to 1/300 s with exact rational half-up arithmetic.
   const ticks = Number((BigInt(nanosecondsOfDay(value)) * 3n + 5_000_000n) / 10_000_000n);
   // Native smalldatetime conversion rounds datetime ticks to the nearest minute.
@@ -221,11 +172,12 @@ export function legacyDateTimeFromUnits(name: LegacyTemporalType, days: number, 
   }
   // These are SQL's display labels, not exact decimal representations of 1/300 s.
   const milliseconds = name === 'DateTime' ? Math.floor((units * 10 + 1) / 3) : units * 60000;
-  return LEGACY_EPOCH.add({ days }).toPlainDateTime(timeFromUnits(milliseconds, 3));
+  const Temporal = getTemporal();
+  return new Temporal.PlainDate(1900, 1, 1).add({ days }).toPlainDateTime(timeFromUnits(milliseconds, 3));
 }
 
-export function writeNewTemporal(buffer: WritableTrackingBuffer, parameter: ParameterData, name: NewTemporalType): void {
-  const { value, scale } = resolveNewTemporal(name, parameter.value, parameter.scale);
+export function writeTemporal(buffer: WritableTrackingBuffer, parameter: ParameterData, name: TemporalType): void {
+  const { value, scale } = resolveTemporal(name, parameter.value, parameter.scale);
   if (value === null) {
     buffer.writeUInt8(0);
     return;
@@ -240,7 +192,7 @@ export function writeNewTemporal(buffer: WritableTrackingBuffer, parameter: Para
   }
   if (fields instanceof Temporal.PlainDate || fields instanceof Temporal.PlainDateTime) {
     const date = fields instanceof Temporal.PlainDateTime ? fields.toPlainDate() : fields;
-    data.writeUIntLE(FIRST_DATE.until(date.withCalendar('iso8601'), { largestUnit: 'day' }).days, timeBytes, 3);
+    data.writeUIntLE(new Temporal.PlainDate(1, 1, 1).until(date.withCalendar('iso8601'), { largestUnit: 'day' }).days, timeBytes, 3);
   }
   if (value instanceof Temporal.ZonedDateTime) {
     data.writeInt16LE(value.offsetNanoseconds / 6e10, timeBytes + 3);
@@ -254,7 +206,8 @@ export function dateFromDays(days: number): Temporal.PlainDate {
   if (!Number.isInteger(days) || days < 0 || days > LAST_DAY) {
     throw new RangeError('Invalid temporal day count.');
   }
-  return FIRST_DATE.add({ days });
+  const Temporal = getTemporal();
+  return new Temporal.PlainDate(1, 1, 1).add({ days });
 }
 
 export function timeFromUnits(units: number, scale: number): Temporal.PlainTime {
@@ -268,6 +221,7 @@ export function timeFromUnits(units: number, scale: number): Temporal.PlainTime 
   nanos %= 6e10;
   const second = Math.floor(nanos / 1e9);
   nanos %= 1e9;
+  const Temporal = getTemporal();
   return new Temporal.PlainTime(hour, minute, second, Math.floor(nanos / 1e6), Math.floor(nanos / 1e3) % 1000, nanos % 1000);
 }
 
@@ -276,6 +230,6 @@ export function dateTimeOffsetFromUTC(utc: Temporal.PlainDateTime, minutes: numb
   const absolute = Math.abs(minutes);
   const zone = `${minutes < 0 ? '-' : '+'}${String(Math.floor(absolute / 60)).padStart(2, '0')}:${String(absolute % 60).padStart(2, '0')}`;
   const value = utc.toZonedDateTime('UTC').withTimeZone(zone);
-  resolveNewTemporal('DateTimeOffset', value, scale);
+  resolveTemporal('DateTimeOffset', value, scale);
   return value;
 }
