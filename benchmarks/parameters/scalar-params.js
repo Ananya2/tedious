@@ -7,11 +7,15 @@ const { createBenchmark } = require('../common');
 const RpcRequestPayload = require('tedious/lib/rpcrequest-payload');
 const { typeByName: TYPES, resolveParameter } = require('tedious/lib/data-type');
 
+if (typeof globalThis.Temporal === 'undefined') {
+  require('temporal-polyfill/global');
+}
+
 const bench = createBenchmark(main, {
   n: [20000]
 });
 
-const options = { tdsVersion: '7_4', useUTC: true };
+const options = { tdsVersion: '7_4' };
 const txnDescriptor = Buffer.from([0, 0, 0, 0, 0, 0, 0, 0]);
 
 function buildParameters() {
@@ -20,7 +24,7 @@ function buildParameters() {
     parameters.push({ type: TYPES.Int, name: 'int' + i, value: i, output: false });
     parameters.push({ type: TYPES.NVarChar, name: 'str' + i, value: 'value ' + i, output: false });
     parameters.push({ type: TYPES.VarBinary, name: 'bin' + i, value: Buffer.alloc(16, i), output: false });
-    parameters.push({ type: TYPES.DateTime, name: 'date' + i, value: new Date(), output: false });
+    parameters.push({ type: TYPES.DateTime, name: 'date' + i, value: Temporal.Now.plainDateTimeISO(), output: false });
     parameters.push({ type: TYPES.Decimal, name: 'dec' + i, value: 1.5 * i, precision: 10, scale: 4, output: false });
   }
   return parameters;

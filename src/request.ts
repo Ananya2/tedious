@@ -177,7 +177,7 @@ class Request extends EventEmitter {
        *
        *    The same data that is exposed in the `columnMetadata` event, plus
        *    per-value `variantMetadata` for non-null temporal sql_variant
-       *    results when `useNewTypes` is enabled.
+       *    results.
        *
        * * `value`
        *
@@ -279,7 +279,7 @@ class Request extends EventEmitter {
        * @param metadata
        *   The same data that is exposed in the `columnMetadata` event, plus
        *   per-value `variantMetadata` for non-null temporal sql_variant
-       *   results when `useNewTypes` is enabled.
+       *   results.
        */
       (parameterName: string, value: unknown, metadata: Metadata) => void
   ): this

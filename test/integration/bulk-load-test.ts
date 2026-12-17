@@ -64,7 +64,7 @@ describe('BulkLoad', function() {
 
     bulkLoad.addColumn('nnn', TYPES.Int, { nullable: false });
     bulkLoad.addColumn('sss', TYPES.NVarChar, { length: 50, nullable: true });
-    bulkLoad.addColumn('ddd', TYPES.DateTime, { nullable: false });
+    bulkLoad.addColumn('ddd', TYPES.Int, { nullable: false });
 
     const request = new Request(bulkLoad.getTableCreationSql(), (err) => {
       if (err) {
@@ -72,11 +72,11 @@ describe('BulkLoad', function() {
       }
 
       connection.execBulkLoad(bulkLoad, [
-        { nnn: 201, sss: 'one zero one', ddd: new Date(1986, 6, 20) },
-        [202, 'one zero two', new Date()],
-        [203, 'one zero three', new Date(2013, 7, 12)],
-        { nnn: 204, sss: 'one zero four', ddd: new Date() },
-        { nnn: 205, sss: 'one zero five', ddd: new Date() },
+        { nnn: 201, sss: 'one zero one', ddd: 1986 },
+        [202, 'one zero two', 2024],
+        [203, 'one zero three', 2013],
+        { nnn: 204, sss: 'one zero four', ddd: 2024 },
+        { nnn: 205, sss: 'one zero five', ddd: 2024 },
       ]);
     });
 

@@ -1,9 +1,9 @@
 # AB#51034: internal temporal package qualification
 
 This produces a **local, private candidate**, not an upstream release or a
-registry publication. Full 51034 qualification remains blocked by the clean
-development-install issue below. The package can be evaluated directly with
-Tedious; it is not yet a drop-in node-mssql/Prisma integration.
+registry publication. Current qualification covers direct Tedious scalar
+temporal transport with global Temporal. It does not update or qualify
+node-mssql or Prisma. Historical 51034 receipts do not qualify this breaking API.
 
 ## Build and identity
 
@@ -39,7 +39,7 @@ declarations, installed runtime dependency tree, source/lockfile/patch identity,
 toolchain versions, platform and explicitly completed build gates.
 Repeatability on one toolchain is not a claim of cross-toolchain reproducibility.
 
-### Clean-install blocker and explicitly limited mode
+### Historical clean-install blocker and explicitly limited mode
 
 On 2026-12-04 the configured npm feed returned 404 for the lockfile's
 release-tool dependency `npm@11.21.3`. Direct registry access failed TLS
@@ -67,25 +67,24 @@ Restore feed access and run the default command before clearing that gate.
 Install the tarball into an empty consumer directory, not into this checkout
 and not through a source-directory dependency. Keep the resulting lockfile.
 Use lifecycle scripts disabled and rerun `npm ci` to verify the locked install.
-Pin the wrapper fixture to `mssql@12.8.1` and TypeScript to `6.0.3`.
+Use TypeScript 6.0.3 or later with the ESNext.Temporal library.
 
-The consumer manifest must declare the exact tarball as `tedious` and force
-the wrapper to use that same dependency:
+The consumer manifest must declare the exact tarball as `tedious`:
 
 ```json
 {
   "private": true,
   "dependencies": {
-    "tedious": "file:<relative-path-to-candidate.tgz>",
-    "mssql": "12.8.1"
+    "tedious": "file:<relative-path-to-candidate.tgz>"
   },
-  "devDependencies": { "typescript": "6.0.3" },
-  "overrides": { "mssql": { "tedious": "$tedious" } }
+  "devDependencies": { "typescript": "6.0.3" }
 }
 ```
 
 The candidate SRI in the consumer lockfile must equal `candidate.json`.
-`npm ls tedious mssql` must show the candidate deduplicated under the wrapper.
+`npm ls tedious` must show the installed candidate, not a source fallback.
+Node 26+ supplies native Temporal. On Node 22/24, add `temporal-polyfill`
+to this application manifest; the fixture loads its global entry point.
 Copy `installed-consumer.ts.fixture` into that consumer as `consumer.ts`, then:
 
 ```text
@@ -102,16 +101,13 @@ TLS/authentication. Credentials remain process-local and are never reported.
 
 The JS fixture resolves only the installed package's public API:
 
-- CommonJS/ESM Temporal constructor identity and all six SQL temporal families.
+- CommonJS/ESM public API identity and all six SQL temporal families.
 - Native server-constructed results, binary parameter binding, outputs, typed
   nulls and prepared results. No Date or string intermediary on the new path.
-- Omitted and false `useNewTypes`, each with both `useUTC` settings, retaining
-  Date classes and legacy result property descriptors.
+- Default Temporal behavior without either removed connection option.
 - Equal modern variant values with scales 2/7 and per-value metadata isolation.
 - Precision rejection followed by reuse; deterministic cancellation after a
   server NOWAIT readiness message, followed by reuse; explicit bulk refusal.
-- Wrapper option/type forwarding, exact reads/outputs/prepared execution and
-  the independently detected wrapper limitations below.
 
 Fixture text constructors are test data, not text transport. The fixture's
 `checks` counter counts selected value/contract checks, not all assertions.
@@ -119,10 +115,10 @@ The separate native integration suite exercises every modern scale and native
 legacy binary/tick/rounding oracles. Its execution must be reported separately
 from the installed-package fixture.
 
-### node-mssql boundary
+### Historical node-mssql boundary (old opt-in artifact only)
 
-The unmodified installed `mssql@12.8.1` forwards the connection option and
-supports exact temporal reads, outputs and prepared execution. However:
+The previously evaluated `mssql@12.8.1` forwarded the connection option and
+supported exact temporal reads, outputs and prepared execution. However:
 
 1. Public `Request.input()` calls an object's `valueOf()` before reaching
    Tedious. All Temporal classes deliberately throw on that coercion. Ordinary
@@ -131,7 +127,9 @@ supports exact temporal reads, outputs and prepared execution. However:
    `variantMetadata`. Variant values remain exact, but per-row declared
    subtype/scale is unavailable through that recordset API.
 
-These are observed integration blockers, not permission to patch installed
+These are historical observations, not current-wrapper qualification. The
+current fixture intentionally does not run wrapper checks; adaptation to the
+removed options/export is separate work. These are not permission to patch installed
 node_modules, add valueOf shims or convert through Date/text. Coordinate the
 owning wrapper changes before claiming general node-mssql or 51035 support.
 

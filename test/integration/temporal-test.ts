@@ -1,5 +1,5 @@
 import { assert } from 'chai';
-import { Connection, Request, Temporal, TYPES, RequestError, InputError } from '../../src/tedious';
+import { Connection, Request, TYPES, RequestError, InputError } from '../../src/tedious';
 import { type ConnectionConfiguration } from '../../src/connection';
 import { type DataType } from '../../src/data-type';
 import { type Metadata } from '../../src/metadata-parser';
@@ -35,7 +35,7 @@ describe(`AB#51031/51032/51033 live Temporal transport (TDS ${tdsVersion})`, fun
   beforeEach(async function() {
     connection = new Connection({
       ...baseConfig,
-      options: { ...baseConfig.options, useNewTypes: true, tdsVersion }
+      options: { ...baseConfig.options, tdsVersion }
     });
     await new Promise<void>((resolve, reject) => connection.connect((error) => (error ? reject(error) : resolve())));
     assert.strictEqual(connection.config.options.tdsVersion, tdsVersion, 'qualify the requested protocol, not an unnoticed negotiation change');
