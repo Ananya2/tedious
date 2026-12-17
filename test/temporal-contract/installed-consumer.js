@@ -7,9 +7,6 @@ const { pathToFileURL } = require('node:url');
 
 assert.equal(process.argv.length, 3, 'Usage: node installed-consumer.js <installed-consumer-directory>');
 const consumer = createRequire(resolve(process.argv[2], 'package.json'));
-if (typeof globalThis.Temporal === 'undefined') {
-  consumer('temporal-polyfill/global');
-}
 const { Connection, Request, TYPES, RequestError } = consumer('tedious');
 const installedPackage = consumer('tedious/package.json');
 const port = Number(process.env.TEDIOUS_TEMPORAL_SQL_PORT);
@@ -21,15 +18,6 @@ const config = {
   options: { port, database: 'master', encrypt: true, trustServerCertificate: true, requestTimeout: 15000 }
 };
 let checks = 0;
-const dateTime = Temporal.PlainDateTime.from('2024-02-29T12:34:56.1234567');
-const fixtures = [
-  { type: TYPES.Date, value: dateTime.toPlainDate(), sql: 'DATEFROMPARTS(2024,2,29)' },
-  { type: TYPES.Time, value: dateTime.toPlainTime(), sql: 'TIMEFROMPARTS(12,34,56,1234567,7)', scale: 7 },
-  { type: TYPES.DateTime2, value: dateTime, sql: 'DATETIME2FROMPARTS(2024,2,29,12,34,56,1234567,7)', scale: 7 },
-  { type: TYPES.DateTimeOffset, value: dateTime.toZonedDateTime('+05:45'), sql: 'DATETIMEOFFSETFROMPARTS(2024,2,29,12,34,56,1234567,5,45,7)', scale: 7 },
-  { type: TYPES.DateTime, value: Temporal.PlainDateTime.from('2024-02-29T12:34:56.997'), sql: 'DATETIMEFROMPARTS(2024,2,29,12,34,56,997)' },
-  { type: TYPES.SmallDateTime, value: Temporal.PlainDateTime.from('2024-02-29T12:35'), sql: 'SMALLDATETIMEFROMPARTS(2024,2,29,12,35)' }
-];
 
 async function open() {
   const connection = new Connection(config);
@@ -82,6 +70,18 @@ function exact(actual, expected) {
 }
 
 async function main() {
+  if (typeof globalThis.Temporal === 'undefined') {
+    await import(pathToFileURL(consumer.resolve('temporal-polyfill/global')).href);
+  }
+  const dateTime = Temporal.PlainDateTime.from('2024-02-29T12:34:56.1234567');
+  const fixtures = [
+    { type: TYPES.Date, value: dateTime.toPlainDate(), sql: 'DATEFROMPARTS(2024,2,29)' },
+    { type: TYPES.Time, value: dateTime.toPlainTime(), sql: 'TIMEFROMPARTS(12,34,56,1234567,7)', scale: 7 },
+    { type: TYPES.DateTime2, value: dateTime, sql: 'DATETIME2FROMPARTS(2024,2,29,12,34,56,1234567,7)', scale: 7 },
+    { type: TYPES.DateTimeOffset, value: dateTime.toZonedDateTime('+05:45'), sql: 'DATETIMEOFFSETFROMPARTS(2024,2,29,12,34,56,1234567,5,45,7)', scale: 7 },
+    { type: TYPES.DateTime, value: Temporal.PlainDateTime.from('2024-02-29T12:34:56.997'), sql: 'DATETIMEFROMPARTS(2024,2,29,12,34,56,997)' },
+    { type: TYPES.SmallDateTime, value: Temporal.PlainDateTime.from('2024-02-29T12:35'), sql: 'SMALLDATETIMEFROMPARTS(2024,2,29,12,35)' }
+  ];
   const imported = await import(pathToFileURL(consumer.resolve('tedious')).href);
   assert.equal(imported.Connection, Connection, 'ESM and CommonJS must share the public API');
   assert.equal(imported.Temporal, undefined, 'Tedious must not supply a Temporal implementation');

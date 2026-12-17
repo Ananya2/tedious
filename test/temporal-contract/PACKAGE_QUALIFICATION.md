@@ -84,7 +84,9 @@ The consumer manifest must declare the exact tarball as `tedious`:
 The candidate SRI in the consumer lockfile must equal `candidate.json`.
 `npm ls tedious` must show the installed candidate, not a source fallback.
 Node 26+ supplies native Temporal. On Node 22/24, add `temporal-polyfill`
-to this application manifest; the fixture loads its global entry point.
+to this application manifest; the fixture awaits its global ESM entry point
+before constructing values, including on early Node 22 versions without
+synchronous ESM `require` support.
 Copy `installed-consumer.ts.fixture` into that consumer as `consumer.ts`, then:
 
 ```text

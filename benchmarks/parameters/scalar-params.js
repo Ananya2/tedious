@@ -7,10 +7,6 @@ const { createBenchmark } = require('../common');
 const RpcRequestPayload = require('tedious/lib/rpcrequest-payload');
 const { typeByName: TYPES, resolveParameter } = require('tedious/lib/data-type');
 
-if (typeof globalThis.Temporal === 'undefined') {
-  require('temporal-polyfill/global');
-}
-
 const bench = createBenchmark(main, {
   n: [20000]
 });
@@ -31,6 +27,9 @@ function buildParameters() {
 }
 
 async function main({ n }) {
+  if (typeof globalThis.Temporal === 'undefined') {
+    await import('temporal-polyfill/global');
+  }
   const parameters = buildParameters();
 
   bench.start();

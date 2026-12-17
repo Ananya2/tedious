@@ -26,18 +26,25 @@ flag, bundled runtime polyfill or Temporal namespace export from Tedious.
   Instances from another implementation are not promised to interoperate.
 
 ```js
-// Node 22/24 application bootstrap only:
-require('temporal-polyfill/global');
-const { Request, TYPES } = require('tedious');
-// Inside the application's connected client:
-const request = new Request('SELECT @value', (error) => {
-  if (error) console.error(error);
-  connection.close();
-});
-request.addParameter('value', TYPES.DateTime2,
-  Temporal.PlainDateTime.from('2026-12-04T12:34:56.1234567'), { scale: 7 });
-connection.execSql(request);
+async function main() {
+  if (typeof globalThis.Temporal === 'undefined') {
+    await import('temporal-polyfill/global');
+  }
+  const { Request, TYPES } = require('tedious');
+  // Inside the application's connected client:
+  const request = new Request('SELECT @value', (error) => {
+    if (error) console.error(error);
+    connection.close();
+  });
+  request.addParameter('value', TYPES.DateTime2,
+    Temporal.PlainDateTime.from('2026-12-04T12:34:56.1234567'), { scale: 7 });
+  connection.execSql(request);
+}
+main().catch((error) => { console.error(error); process.exitCode = 1; });
 ```
+
+CommonJS applications use an awaited dynamic import because the polyfill is
+ESM-only; synchronous `require` is unavailable on early Node 22 releases.
 
 Migration from the internal evaluation API:
 
@@ -179,6 +186,12 @@ Windows x64, Node 26.13.0, using the native global:
 | `npm exec -- mocha --forbid-only test/integration/temporal-test.ts --reporter dot` | 65 passing on each of Linux SQL Server 2022 and 2025, TDS 7.4 |
 | Fresh installed tarball TypeScript fixture | Passed without a runtime polyfill dependency |
 | `installed-consumer.js` against the fresh tarball | 113 counted checks per server, including retained finer-input/native-binary fixtures from the current master; SQL 2022 16.0.4325.4 and SQL 2025 17.0.5035.5 |
+
+The awaited-ESM-loader follow-up was rerun on SQL Server 2022 with the updated
+harness: 113 checks with native Temporal and 113 with both native Temporal and
+synchronous ESM `require` disabled. The SQL Server 2025 receipt above applies
+to the earlier harness. These controlled Node 26 runs reproduce the early-Node
+ESM-loading restriction; they are not actual Node 22.0..22.11 execution evidence.
 
 The unit suite also tests missing Temporal and an application-loaded global
 polyfill in an isolated process, plus UTC/Kolkata/Los_Angeles subprocesses.
