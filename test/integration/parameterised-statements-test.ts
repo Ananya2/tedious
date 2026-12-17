@@ -5,6 +5,7 @@ import async from 'async';
 import Connection, { type ConnectionOptions } from '../../src/connection';
 import Request, { type ParameterOptions } from '../../src/request';
 import { debugOptionsFromEnv } from '../helpers/debug-options-from-env';
+import { isTemporalType } from '../../src/data-types/temporal';
 
 import defaultConfig from '../config';
 
@@ -36,6 +37,10 @@ function execSql(
 ): void {
   const config = getConfig();
   // config.options.packetSize = 32768
+
+  if (isTemporalType(type.name)) {
+    tdsVersion = '7_3_A';
+  }
 
   if (tdsVersion && process.env.TEDIOUS_TDS_VERSION && tdsVersion > process.env.TEDIOUS_TDS_VERSION) {
     done();
@@ -111,6 +116,11 @@ function execSqlOutput(
   connectionOptions?: ConnectionOptions
 ): void {
   const config = getConfig();
+
+  if (isTemporalType(type.name) && process.env.TEDIOUS_TDS_VERSION && process.env.TEDIOUS_TDS_VERSION < '7_3_A') {
+    done();
+    return;
+  }
 
   const request = new Request('set @paramOut = @paramIn', function(err) {
     assert.ifError(err);

@@ -4,6 +4,7 @@ import { typeByName as TYPES } from '../../src/data-type';
 import Connection from '../../src/connection';
 import Request from '../../src/request';
 import { debugOptionsFromEnv } from '../helpers/debug-options-from-env';
+import { isTemporalType } from '../../src/data-types/temporal';
 
 import defaultConfig from '../config';
 
@@ -66,6 +67,11 @@ describe('RPC test', function() {
   }
 
   function testProc(done: Mocha.Done, type: DataType, typeAsString: string, value: unknown) {
+    if (isTemporalType(type.name) && process.env.TEDIOUS_TDS_VERSION && process.env.TEDIOUS_TDS_VERSION < '7_3_A') {
+      done();
+      return;
+    }
+
     const request = new Request('#test_proc', function(err) {
       assert.ifError(err);
 
@@ -107,6 +113,11 @@ select @param\
   }
 
   function testProcOutput(done: Mocha.Done, type: DataType, typeAsString: string, value: unknown) {
+    if (isTemporalType(type.name) && process.env.TEDIOUS_TDS_VERSION && process.env.TEDIOUS_TDS_VERSION < '7_3_A') {
+      done();
+      return;
+    }
+
     const request = new Request('#test_proc', function(err) {
       assert.ifError(err);
 

@@ -133,6 +133,8 @@ qualify those features. Other datatype behavior is unchanged.
 The internal scalar parameter contract still requires TDS 7.3.A or later for
 all six families; older protocols fail before dispatch. The live suite honors
 `TEDIOUS_TDS_VERSION` and checks negotiation rather than silently testing 7.4.
+Parameter/RPC success fixtures use the same minimum; dedicated older-protocol
+cases verify explicit rejection and subsequent connection reuse.
 
 The proposed compileWriter refactor
 [tediousjs/tedious#1780](https://github.com/tediousjs/tedious/pull/1780)
