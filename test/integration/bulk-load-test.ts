@@ -1739,7 +1739,7 @@ describe('BulkLoad', function() {
 
   describe('validation errors', function() {
     beforeEach(function(done) {
-      const request = new Request('create table #stream_test ([value] date)', (err) => {
+      const request = new Request('create table #stream_test ([value] int)', (err) => {
         done(err);
       });
 
@@ -1748,10 +1748,10 @@ describe('BulkLoad', function() {
 
     it('should handle validation errors during streaming bulk loads', function(done) {
       const bulkLoad = connection.newBulkLoad('#stream_test', completeBulkLoad);
-      bulkLoad.addColumn('value', TYPES.Date, { nullable: false });
+      bulkLoad.addColumn('value', TYPES.Int, { nullable: false });
 
       const rowSource = Readable.from([
-        ['invalid date']
+        ['invalid number']
       ]);
 
       connection.execBulkLoad(bulkLoad, rowSource);
@@ -1760,7 +1760,7 @@ describe('BulkLoad', function() {
         assert.instanceOf(err, InputError);
         assert.strictEqual(err.message, "Column 'value' could not be validated at row index 0");
         assert.instanceOf(err.cause, TypeError);
-        assert.strictEqual((err.cause as TypeError).message, 'Invalid date.');
+        assert.strictEqual((err.cause as TypeError).message, 'Invalid number.');
 
         done();
       }
@@ -1768,9 +1768,9 @@ describe('BulkLoad', function() {
 
     it('should allow reusing the connection after validation errors during streaming bulk loads', function(done) {
       const bulkLoad = connection.newBulkLoad('#stream_test', completeBulkLoad);
-      bulkLoad.addColumn('value', TYPES.Date, { nullable: false });
+      bulkLoad.addColumn('value', TYPES.Int, { nullable: false });
 
-      const rowSource = Readable.from([ ['invalid date'] ]);
+      const rowSource = Readable.from([ ['invalid number'] ]);
 
       connection.execBulkLoad(bulkLoad, rowSource);
 
@@ -1778,7 +1778,7 @@ describe('BulkLoad', function() {
         assert.instanceOf(err, InputError);
         assert.strictEqual(err.message, "Column 'value' could not be validated at row index 0");
         assert.instanceOf(err.cause, TypeError);
-        assert.strictEqual((err.cause as TypeError).message, 'Invalid date.');
+        assert.strictEqual((err.cause as TypeError).message, 'Invalid number.');
 
         assert.strictEqual(rowCount, 0);
 

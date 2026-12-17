@@ -15,6 +15,10 @@ flag, bundled runtime polyfill or Temporal namespace export from Tedious.
 - On Node 22/24, install `temporal-polyfill` in the application and load
   `temporal-polyfill/global` before using temporal values. Tedious does not
   install, select or mutate the application's global implementation.
+- Applications constructing non-ISO/non-Gregorian calendar values need
+  `temporal-polyfill/full/global`; the basic entry point supports only ISO and
+  Gregorian calendars. The test bootstrap uses the full entry point to retain
+  non-ISO calendar normalization coverage on older runtimes.
 - Importing Tedious and using unrelated scalar types do not require Temporal.
   Temporal parameter operations and non-null temporal decoding fail clearly
   if it is unavailable; there is no fallback to `Date`.

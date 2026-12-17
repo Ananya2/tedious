@@ -26,6 +26,7 @@ describe('global Temporal runtime', function() {
     this.timeout(30000);
     const script = `
       const assert = require('node:assert/strict');
+      require('@babel/register')({ extensions: ['.js', '.ts'], plugins: ['istanbul'] });
       Object.defineProperty(globalThis, 'Temporal', { value: undefined, configurable: true, writable: true });
       const tedious = require('./src/tedious');
       const { resolveParameter } = require('./src/data-type');
@@ -66,7 +67,8 @@ describe('global Temporal runtime', function() {
         }
       }).catch((error) => { console.error(error); process.exitCode = 1; });
     `;
-    const result = spawnSync(process.execPath, ['-r', './test/setup.js', '-e', script], {
+    // Do not preload test/setup: its polyfill import would invalidate the first-load scenario.
+    const result = spawnSync(process.execPath, ['-e', script], {
       cwd: path.resolve(__dirname, '..', '..'), encoding: 'utf8', timeout: 25000
     });
     assert.isUndefined(result.error, result.error?.message);
