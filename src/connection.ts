@@ -34,7 +34,7 @@ import MessageIO from './message-io';
 import { Parser as TokenStreamParser } from './token/token-stream-parser';
 import { Transaction, ISOLATION_LEVEL, assertValidIsolationLevel } from './transaction';
 import { ConnectionError, InputError, RequestError } from './errors';
-import { isTemporalType, hasTemporalColumns } from './data-types/temporal';
+import { assertTemporalTdsVersion, isTemporalType, hasTemporalColumns } from './data-types/temporal';
 import { connectInParallel, connectInSequence } from './connector';
 import { name as libraryName } from './library';
 import { versions } from './tds-versions';
@@ -43,7 +43,7 @@ import { type Metadata } from './metadata-parser';
 import { createNTLMRequest } from './ntlm';
 import { ColumnEncryptionAzureKeyVaultProvider } from './always-encrypted/keystore-provider-azure-key-vault';
 
-import { type Parameter, type ResolvedParameter, TYPES, resolveParameter } from './data-type';
+import { type Parameter, type ResolvedParameter, type DataType, TYPES, resolveParameter } from './data-type';
 import { BulkLoadPayload, type Row as BulkLoadRow } from './bulk-load-payload';
 import { Collation } from './collation';
 import Procedures from './special-stored-procedure';
@@ -2776,6 +2776,24 @@ class Connection extends EventEmitter {
   }
 
   /**
+   * Returns an error if any of the given bulk load columns is a date or time
+   * column that can not be sent with `useTemporal` on this connection's TDS
+   * version, and `undefined` otherwise.
+   *
+   * @private
+   */
+  checkTemporalSupport(columns: readonly { type: DataType }[]): InputError | undefined {
+    if (!this.config.options.useTemporal || !columns.some((column) => isTemporalType(column.type.name))) {
+      return undefined;
+    }
+    try {
+      assertTemporalTdsVersion(this.config.options.tdsVersion);
+    } catch (error) {
+      return new InputError('Bulk load date and time columns could not be validated', { cause: error });
+    }
+  }
+
+  /**
    *  Execute the SQL represented by {@link Request}.
    *
    * As `sp_executesql` is used to execute the SQL, if the same SQL is executed multiples times
@@ -2977,6 +2995,22 @@ class Connection extends EventEmitter {
     // statement, and the source is closed if that never happens.
     const payload = new BulkLoadPayload(bulkLoad, rows ?? []);
 
+    // Checked before the `INSERT BULK` statement is sent: once the server has
+    // accepted it, it expects the bulk load data.
+    const unsupportedError = this.state === this.STATE.LOGGED_IN && !bulkLoad.canceled && !signal?.aborted ?
+      this.checkTemporalSupport(bulkLoad.columns) : undefined;
+    if (unsupportedError) {
+      this.debug.log(unsupportedError.message);
+      payload.close();
+      bulkLoad.error = unsupportedError;
+      process.nextTick(() => {
+        // The bulk load was never started, so it must not complete another
+        // execution of it that is in progress (see `originalCallback`).
+        originalCallback(bulkLoad).call(bulkLoad, unsupportedError);
+      });
+      return;
+    }
+
     const onCancel = () => {
       request.cancel();
     };
@@ -3066,7 +3100,8 @@ class Connection extends EventEmitter {
           return { ...parameter, ...resolved.data };
         }
         if (parameter.type.name === 'TVP' && hasTemporalColumns(parameter.value)) {
-          this.resolveRequestParameter(parameter);
+          // Only the columns are declared; the rows are ignored at prepare.
+          this.resolveRequestParameter({ ...parameter, value: { ...parameter.value as object, rows: [] } });
         }
         return parameter;
       });
