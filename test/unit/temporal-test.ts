@@ -16,6 +16,7 @@ import RpcRequestPayload from '../../src/rpcrequest-payload';
 import DateTimeN from '../../src/data-types/datetimen';
 import { readMetadata } from '../../src/metadata-parser';
 import { type Column } from '../../src/token/row-token-parser';
+import { BulkLoadPayload } from '../../src/bulk-load-payload';
 
 const options = { tdsVersion: '7_4', useTemporal: true } as InternalConnectionOptions;
 const parserOptions = options as ParserOptions;
@@ -900,26 +901,223 @@ describe('date, time, datetime2 and datetimeoffset values', function() {
     }
   });
 
-  it('refuses encryption, bulk and streamed temporal TVPs before effects', function() {
+  it('refuses encrypted temporal parameters and protocols before TDS 7.3.A', function() {
     assert.throws(() => resolveParameter({
       name: 'encrypted', type: TYPES.Date, value: null, output: false, forceEncrypt: true
     }, undefined, options), TypeError, 'Encrypted');
     assert.throws(() => encode(TYPES.Date, null, undefined, { ...options, tdsVersion: '7_2' }), TypeError, 'TDS');
-    let pulled = false;
-    const rows = { async *[Symbol.asyncIterator]() { pulled = true; yield [null]; } };
-    assert.throws(() => resolveParameter({
-      name: 'table', type: TYPES.TVP, output: false,
-      value: { name: 'T', columns: [{ name: 'd', type: TYPES.Date }], rows }
-    }, undefined, options), TypeError, 'TVP');
-    assert.isFalse(pulled);
-    const connection = new Connection({ server: 'unused', options: { useTemporal: true } });
-    try {
-      const bulk = connection.newBulkLoad('#unused', () => {});
-      assert.throws(() => bulk.addColumn('d', TYPES.Date, {}), TypeError, 'bulk');
-      assert.isEmpty(bulk.columns);
-    } finally {
-      connection.close();
+  });
+
+  describe('table-valued parameter and bulk load columns', function() {
+    const dateTime = Temporal.PlainDateTime.from('2024-02-29T12:34:56.1234567');
+    // Each column with a value and the scale it is expected to be written with.
+    const fixtures: [DataType, number | undefined, unknown, number | undefined][] = [
+      [TYPES.Date, undefined, dateTime.toPlainDate(), undefined],
+      [TYPES.Time, undefined, dateTime.toPlainTime(), 7],
+      [TYPES.DateTime2, 3, Temporal.PlainDateTime.from('2024-02-29T12:34:56.123'), 3],
+      [TYPES.DateTimeOffset, undefined, dateTime.toZonedDateTime('+05:45'), 7],
+      [TYPES.DateTime, undefined, dateTime, undefined],
+      [TYPES.SmallDateTime, undefined, dateTime, undefined]
+    ];
+    const columns = () => fixtures.map(([type, scale], i) => ({ name: `c${i}`, type, scale }));
+    const cells = (values: unknown[]) => Buffer.concat(fixtures.map(([type], i) => encode(type, values[i], fixtures[i][3])));
+    const values = fixtures.map(([, , value]) => value);
+    const nulls = fixtures.map(() => null);
+
+    async function writeTvp(value: unknown) {
+      const resolved = resolveParameter({ name: 't', type: TYPES.TVP, value, output: false }, undefined, options);
+      const buffer = new WritableTrackingBuffer();
+      const writing = TYPES.TVP.writeValue(buffer, resolved.data, options) as AsyncGenerator<void>;
+      while (!(await writing.next()).done) { /* drain */ }
+      return { resolved, data: buffer.data };
     }
+
+    async function bulkPayload(rows: unknown[][]) {
+      const connection = new Connection({ server: 'unused', options: { useTemporal: true } });
+      try {
+        const bulk = connection.newBulkLoad('#t', () => {});
+        for (const column of columns()) {
+          bulk.addColumn(column.name, column.type, column.scale === undefined ? { nullable: true } : { scale: column.scale, nullable: true });
+        }
+        const chunks: Buffer[] = [];
+        for await (const chunk of new BulkLoadPayload(bulk, rows)) {
+          chunks.push(chunk);
+        }
+        return { bulk, data: Buffer.concat(chunks) };
+      } finally {
+        connection.close();
+      }
+    }
+
+    it('writes TVP cells with the parameter encoding and the parameter default scale', async function() {
+      const table = { name: 'T', columns: columns(), rows: [values, nulls] };
+      const { resolved, data } = await writeTvp(table);
+
+      const expectedRows = Buffer.concat([Buffer.from([0x01]), cells(values), Buffer.from([0x01]), cells(nulls), Buffer.from([0x00])]);
+      assert.deepEqual(data.subarray(data.length - expectedRows.length), expectedRows);
+      assert.strictEqual(resolved.data.value, table);
+      assert.deepEqual(table.columns.map((column) => column.scale), fixtures.map(([, scale]) => scale), 'the caller columns are not modified');
+    });
+
+    it('writes temporal TVP values from an async iterable with the same encoding', async function() {
+      let consumed = 0;
+      const table = {
+        name: 'AsyncTable',
+        columns: columns(),
+        rows: {
+          async *[Symbol.asyncIterator]() {
+            consumed++;
+            yield values;
+            consumed++;
+            yield nulls;
+          }
+        }
+      };
+      const { data } = await writeTvp(table);
+      const expectedRows = Buffer.concat([Buffer.from([0x01]), cells(values), Buffer.from([0x01]), cells(nulls), Buffer.from([0x00])]);
+
+      assert.strictEqual(consumed, 2);
+      assert.deepEqual(data.subarray(data.length - expectedRows.length), expectedRows);
+    });
+
+    it('writes mixed TVPs with inherited table and column fields', async function() {
+      const time = Temporal.PlainTime.from('12:34:56.1234567');
+      const temporalColumn = new class {
+        get name() { return 't'; }
+        get type() { return TYPES.Time; }
+      }();
+      const integerColumn = { name: 'id', type: TYPES.Int };
+      const table = new class {
+        columns = [temporalColumn, integerColumn];
+        get name() { return 'MixedTable'; }
+        get schema() { return 'dbo'; }
+        get rows() { return [[time, '7']]; }
+      }();
+      const expected = { name: table.name, schema: table.schema, columns: [{ name: 't', type: TYPES.Time, scale: 7 }, integerColumn], rows: [[time, 7]] };
+      const { resolved, data } = await writeTvp(table);
+      const actualTypeInfo = new WritableTrackingBuffer();
+      const expectedTypeInfo = new WritableTrackingBuffer();
+      TYPES.TVP.writeTypeInfo(actualTypeInfo, resolved.data, options);
+      TYPES.TVP.writeTypeInfo(expectedTypeInfo, { value: expected }, options);
+
+      assert.deepEqual(actualTypeInfo.data, expectedTypeInfo.data);
+      assert.deepEqual(data, (await writeTvp(expected)).data);
+      assert.isFalse('scale' in temporalColumn);
+      assert.isFalse('scale' in integerColumn);
+    });
+
+    it('resolves current TVP rows and scales each time a request is validated', async function() {
+      const request = new Request('SELECT * FROM @items', () => {});
+      const column = { name: 't', type: TYPES.Time, scale: 7 };
+      const table = { name: 'TimeTable', columns: [column], rows: [[Temporal.PlainTime.from('12:34:56.1234567')]] };
+      request.addParameter('items', TYPES.TVP, table);
+      request.validateParameters(undefined, options);
+
+      const next = Temporal.PlainTime.from('01:02:03');
+      table.rows = [[next]];
+      column.scale = 0;
+      request.validateParameters(undefined, options);
+      const buffer = new WritableTrackingBuffer();
+      const writing = TYPES.TVP.writeValue(buffer, request.resolvedParameters[0].data, options) as AsyncGenerator<void>;
+      while (!(await writing.next()).done) { /* drain */ }
+
+      const expectedRow = Buffer.concat([Buffer.from([0x01]), encode(TYPES.Time, next, 0), Buffer.from([0x00])]);
+      assert.deepEqual(buffer.data.subarray(buffer.data.length - expectedRow.length), expectedRow);
+      assert.strictEqual(request.parameters[0].value, table);
+    });
+
+    it('rejects invalid TVP column scales before reading rows, and invalid cells with the column and row', async function() {
+      let pulled = false;
+      const rows = { async *[Symbol.asyncIterator]() { pulled = true; yield [null]; } };
+      assert.throws(() => resolveParameter({
+        name: 't', type: TYPES.TVP, output: false, value: { name: 'T', columns: [{ name: 'd', type: TYPES.DateTime2, scale: 8 }], rows }
+      }, undefined, options), RangeError, 'scale');
+      assert.isFalse(pulled);
+      assert.throws(() => resolveParameter({
+        name: 't', type: TYPES.TVP, output: false, value: { name: 'T', columns: [{ name: 'd', type: TYPES.Date }], rows }
+      }, undefined, { ...options, tdsVersion: '7_2' }), TypeError, 'TDS 7.3.A');
+      assert.isFalse(pulled);
+
+      for (const [type, value, message] of [
+        [TYPES.Date, new Date(), 'globalThis.Temporal'],
+        [TYPES.DateTime2, dateTime, 'fractional precision'],
+        [TYPES.DateTime, dateTime.toPlainDate(), 'globalThis.Temporal']
+      ] as const) {
+        const error = await writeTvp({ name: 'T', columns: [{ name: 'd', type, scale: type === TYPES.DateTime2 ? 3 : undefined }], rows: [[null], [value]] }).then(() => undefined, (e) => e);
+        assert.instanceOf(error, InputError, type.name);
+        assert.include(error.message, "column 'd'");
+        assert.include(error.message, 'row index 1');
+        assert.include((error.cause as Error).message, message);
+      }
+    });
+
+    it('writes bulk load cells with the parameter encoding and the parameter default scale', async function() {
+      const { bulk, data } = await bulkPayload([values, nulls]);
+
+      assert.deepEqual(bulk.columns.map((column) => column.scale), fixtures.map(([, , , scale]) => scale));
+      assert.include(bulk.getBulkInsertSql(), '[c1] time(7), [c2] datetime2(3), [c3] datetimeoffset(7)');
+      assert.deepEqual(data, Buffer.concat([
+        bulk.getColMetaData(),
+        Buffer.from([0xD1]), cells(values),
+        Buffer.from([0xD1]), cells(nulls),
+        bulk.createDoneToken()
+      ]));
+    });
+
+    it('serializes Temporal values from bulk-load object rows using objName', async function() {
+      const connection = new Connection({ server: 'unused', options: { useTemporal: true } });
+      try {
+        const bulk = connection.newBulkLoad('#t', () => {});
+        const value = Temporal.PlainDateTime.from('2024-02-29T12:34:56.123');
+        bulk.addColumn('created_at', TYPES.DateTime2, { scale: 3, objName: 'createdAt', nullable: true });
+
+        const chunks: Buffer[] = [];
+        for await (const chunk of new BulkLoadPayload(bulk, [{ createdAt: value }])) {
+          chunks.push(chunk);
+        }
+
+        assert.deepEqual(Buffer.concat(chunks), Buffer.concat([
+          bulk.getColMetaData(),
+          Buffer.from([0xD1]),
+          encode(TYPES.DateTime2, value, 3),
+          bulk.createDoneToken()
+        ]));
+      } finally {
+        connection.close();
+      }
+    });
+
+    it('rejects invalid bulk load column scales when added, and invalid cells with the column and row', async function() {
+      const connection = new Connection({ server: 'unused', options: { useTemporal: true } });
+      try {
+        const bulk = connection.newBulkLoad('#t', () => {});
+        assert.throws(() => bulk.addColumn('d', TYPES.Time, { scale: 8, nullable: true }), RangeError, 'scale');
+        assert.isEmpty(bulk.columns);
+
+        bulk.addColumn('d', TYPES.Date, { nullable: true });
+        assert.isUndefined(connection.checkTemporalSupport(bulk.columns));
+        assert.isUndefined(connection.checkTemporalSupport([{ type: TYPES.Int }]));
+        connection.config.options.tdsVersion = '7_2';
+        connection.state = connection.STATE.LOGGED_IN;
+        const send = sinon.stub(connection, 'makeRequest');
+        const unsupported = await new Promise<Error | null | undefined>((resolve) => {
+          const legacy = connection.newBulkLoad('#t', resolve);
+          legacy.addColumn('d', TYPES.Date, { nullable: true });
+          connection.execBulkLoad(legacy, [[null]]);
+        });
+        assert.instanceOf(unsupported, InputError);
+        assert.include((unsupported!.cause as Error).message, 'TDS 7.3.A');
+        assert.isFalse(send.called);
+      } finally {
+        connection.close();
+      }
+
+      const error = await bulkPayload([nulls, [new Date(), ...values.slice(1)]]).then(() => undefined, (e) => e);
+      assert.instanceOf(error, InputError);
+      assert.include(error.message, "Column 'c0'");
+      assert.include(error.message, 'row index 1');
+      assert.include((error.cause as Error).message, 'globalThis.Temporal');
+    });
   });
 
 
@@ -1281,25 +1479,10 @@ describe('datetime and smalldatetime values', function() {
     }
   });
 
-  it('retains encryption, protocol, bulk and streamed TVP gates for both legacy types', function() {
-    const connection = new Connection({ server: 'unused', options: { useTemporal: true } });
-    try {
-      for (const type of [TYPES.DateTime, TYPES.SmallDateTime]) {
-        assert.throws(() => resolveParameter({ name: 'p', type, value: null, output: false, forceEncrypt: true }, undefined, options), TypeError, 'Encrypted');
-        assert.throws(() => encode(type, null, undefined, { ...options, tdsVersion: '7_2' }), TypeError, 'TDS');
-        let pulled = false;
-        const rows = { async *[Symbol.asyncIterator]() { pulled = true; yield [null]; } };
-        assert.throws(() => resolveParameter({
-          name: 'p', type: TYPES.TVP, output: false,
-          value: { name: 'T', columns: [{ name: 'd', type }], rows }
-        }, undefined, options), TypeError, 'TVP');
-        assert.isFalse(pulled);
-        const bulk = connection.newBulkLoad('#unused', () => {});
-        assert.throws(() => bulk.addColumn('d', type, {}), TypeError, 'bulk');
-        assert.isEmpty(bulk.columns);
-      }
-    } finally {
-      connection.close();
+  it('retains encryption and protocol gates for both legacy types', function() {
+    for (const type of [TYPES.DateTime, TYPES.SmallDateTime]) {
+      assert.throws(() => resolveParameter({ name: 'p', type, value: null, output: false, forceEncrypt: true }, undefined, options), TypeError, 'Encrypted');
+      assert.throws(() => encode(type, null, undefined, { ...options, tdsVersion: '7_2' }), TypeError, 'TDS');
     }
   });
 });
