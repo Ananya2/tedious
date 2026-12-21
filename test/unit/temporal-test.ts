@@ -1334,6 +1334,33 @@ describe('when useTemporal is not enabled', function() {
     assert.deepEqual(encode(TYPES.DateTime2, date, undefined, dateOptions), encode(TYPES.DateTime2, date, undefined, { ...dateOptions, useTemporal: false }));
   });
 
+  it('rejects Temporal objects rather than coercing them in Date mode', function() {
+    const dateTime = Temporal.PlainDateTime.from('2024-01-15T12:34:56.1234567');
+    for (const [type, value] of [
+      [TYPES.Date, dateTime.toPlainDate()],
+      [TYPES.Time, dateTime.toPlainTime()],
+      [TYPES.DateTime, dateTime],
+      [TYPES.SmallDateTime, dateTime],
+      [TYPES.DateTime2, dateTime],
+      [TYPES.DateTimeOffset, dateTime.toZonedDateTime('UTC')]
+    ] as const) {
+      assert.throws(() => encode(type, value, undefined, dateOptions), TypeError, 'useTemporal: true');
+    }
+  });
+
+  it('rejects an invalid Date length before decoding in Date mode', function() {
+    assert.throws(() => readValue(Buffer.from([1]), 0, metadata(TYPES.Date), dateParserOptions), RangeError, 'Invalid Date data length');
+  });
+
+  it('checks date/time sql_variant property counts and payload sizes in Date mode', function() {
+    const invalidProperties = Buffer.from([2, 0, 0, 0, TYPES.Time.id, 0]);
+    const emptyDate = Buffer.from([2, 0, 0, 0, TYPES.Date.id, 0]);
+    const shortDate = Buffer.from([3, 0, 0, 0, TYPES.Date.id, 0, 0]);
+    assert.throws(() => readValue(invalidProperties, 0, metadata(TYPES.Variant), dateParserOptions), Error, 'property byte count');
+    assert.throws(() => readValue(emptyDate, 0, metadata(TYPES.Variant), dateParserOptions), Error, 'value is empty');
+    assert.throws(() => readValue(shortDate, 0, metadata(TYPES.Variant), dateParserOptions), RangeError, 'Invalid Date data length');
+  });
+
   it('preserves the fractional precision of rebound Date-mode results', function() {
     const value = Object.assign(new Date('2024-02-29T12:34:56.123Z'), { nanosecondDelta: 0.0004567 });
     for (const type of [TYPES.Time, TYPES.DateTime2, TYPES.DateTimeOffset]) {

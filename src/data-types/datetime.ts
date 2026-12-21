@@ -1,6 +1,6 @@
 import { type DataType } from '../data-type';
 import DateTimeN from './datetimen';
-import { epochDay, writeLegacyTemporal } from './temporal';
+import { epochDay, rejectTemporalDateCoercion, writeLegacyTemporal } from './temporal';
 
 const EPOCH_DATE = epochDay(1900, 1, 1);
 const TYPE_INFO = Buffer.from([DateTimeN.id, 0x08]);
@@ -59,6 +59,7 @@ const DateTime: DataType = {
     }
 
     if (!(value instanceof Date)) {
+      rejectTemporalDateCoercion(value);
       value = new Date(Date.parse(value));
     }
 

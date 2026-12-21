@@ -1,6 +1,6 @@
 import { type DataType } from '../data-type';
 import DateTimeN from './datetimen';
-import { daysSinceYearOne, epochDay, writeLegacyTemporal } from './temporal';
+import { daysSinceYearOne, epochDay, rejectTemporalDateCoercion, writeLegacyTemporal } from './temporal';
 
 const EPOCH_DAY = epochDay(1900, 1, 1) - epochDay(1, 1, 1);
 
@@ -47,6 +47,7 @@ const SmallDateTime: DataType = {
     }
 
     if (!(value instanceof Date)) {
+      rejectTemporalDateCoercion(value);
       value = new Date(Date.parse(value));
     }
 

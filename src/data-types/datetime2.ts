@@ -1,5 +1,5 @@
 import { type DataType } from '../data-type';
-import { writeDateWithCarry, timeLength, writeTimeOfDay, writeTemporal, type TemporalValue } from './temporal';
+import { rejectTemporalDateCoercion, writeDateWithCarry, timeLength, writeTimeOfDay, writeTemporal, type TemporalValue } from './temporal';
 
 const DateTime2: DataType & { resolveScale: NonNullable<DataType['resolveScale']> } = {
   id: 0x2A,
@@ -48,6 +48,7 @@ const DateTime2: DataType & { resolveScale: NonNullable<DataType['resolveScale']
     }
 
     if (!(value instanceof Date)) {
+      rejectTemporalDateCoercion(value);
       value = new Date(Date.parse(value));
     }
 

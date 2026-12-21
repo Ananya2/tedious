@@ -7,6 +7,15 @@ export function getTemporal(): typeof Temporal {
   }
   return globalThis.Temporal;
 }
+
+export function rejectTemporalDateCoercion(value: unknown): void {
+  const Temporal = globalThis.Temporal;
+  if (Temporal && (value instanceof Temporal.PlainDate || value instanceof Temporal.PlainTime ||
+    value instanceof Temporal.PlainDateTime || value instanceof Temporal.ZonedDateTime || value instanceof Temporal.Instant)) {
+    throw new TypeError('Temporal parameters require "useTemporal: true".');
+  }
+}
+
 const MILLISECONDS_PER_DAY = 86_400_000;
 
 /**
