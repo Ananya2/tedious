@@ -218,7 +218,16 @@ const TVP: DataType = {
       return;
     }
 
-    const columns = parameter.columns ?? value.columns;
+    let columns = parameter.columns ?? value.columns;
+    if (!options.useTemporal && hasTemporalColumns(value)) {
+      columns = columns.map((column) => {
+        if (column.scale == null && isTemporalType(column.type.name) && column.type.resolveScale) {
+          return { ...column, scale: column.type.resolveScale({ ...column, value: undefined, output: false }) };
+        }
+        return column;
+      });
+    }
+
     const rows = value.rows;
     if (Array.isArray(rows)) {
       yield * writeRows(buffer, columns, rows, parameter.collation, options);

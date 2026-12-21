@@ -1643,6 +1643,17 @@ describe('TVP', function() {
       assert.deepEqual(await write({ value }, optionsWithUTCFalse), expected);
     });
 
+    it('uses the default scale for Date-mode TVP metadata and cells without changing the columns', async function() {
+      const date = new Date('2024-02-29T12:34:56.123Z');
+      const columns = [TYPES.Time, TYPES.DateTime2, TYPES.DateTimeOffset].map((type) => Object.freeze({ name: type.name, type }));
+      const rows = [[date, date, date]];
+      const expected = await write({ value: { columns: columns.map((column) => ({ ...column, scale: 7 })), rows } }, optionsWithUTCFalse);
+      assert.deepEqual(await write({ value: { columns, rows } }, optionsWithUTCFalse), expected);
+      assert.deepEqual(await write({
+        value: { columns, rows: { async *[Symbol.asyncIterator]() { yield rows[0]; } } }
+      }, optionsWithUTCFalse), expected);
+    });
+
     it('writes `null` values as a null table', async function() {
       const expected = Buffer.from([0xFF, 0xFF, 0x00, 0x00]);
 

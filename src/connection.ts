@@ -1763,6 +1763,10 @@ class Connection extends EventEmitter {
         this.config.options.useColumnNames = config.options.useColumnNames;
       }
 
+      if ('useNewTypes' in config.options) {
+        throw new TypeError('The "config.options.useNewTypes" property is no longer supported. Use "config.options.useTemporal" instead.');
+      }
+
       if (config.options.useTemporal !== undefined) {
         if (typeof config.options.useTemporal !== 'boolean') {
           throw new TypeError('The "config.options.useTemporal" property must be of type boolean.');
@@ -3111,14 +3115,18 @@ class Connection extends EventEmitter {
       }
       // An invalid declaration must not affect another execution of this
       // request that is in progress.
-      const activeExecution = this.request === request;
-      if (!activeExecution) {
-        request.error = error;
-      }
-      const callback = activeExecution ? request.userCallback : originalCallback(request);
+      const activeExecution = this.request === request || request.connection?.request === request;
 
       process.nextTick(() => {
         this.debug.log(error.message);
+        if (request.listenerCount('error') > 0) {
+          request.emit('error', error);
+          return;
+        }
+
+        const callback = activeExecution || this.request === request || request.connection?.request === request ?
+          request.userCallback :
+          originalCallback(request);
         callback.call(request, error);
       });
 

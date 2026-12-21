@@ -437,9 +437,11 @@ describe('TVP prepared parameter compatibility', function() {
           assert.isFalse(errors.called);
           await new Promise<void>((resolve) => setImmediate(resolve));
 
-          assert.isTrue(callback.calledOnce, type.name);
-          assert.isFalse(errors.called, type.name);
-          const error = callback.firstCall.args[0];
+          const delivered = method === 'prepare' ? errors : callback;
+          const other = method === 'prepare' ? callback : errors;
+          assert.isTrue(delivered.calledOnce, type.name);
+          assert.isFalse(other.called, type.name);
+          const error = delivered.firstCall.args[0];
           assert.instanceOf(error, InputError);
           assert.include(error.message, "'items'");
           assert.instanceOf(error.cause, RangeError);

@@ -470,6 +470,13 @@ describe('date, time, datetime2 and datetimeoffset values', function() {
 
   });
 
+  it('rejects a short sql_variant header in either date/time mode', function() {
+    const wire = Buffer.from([1, 0, 0, 0, TYPES.Int.id]);
+    for (const useTemporal of [false, true]) {
+      assert.throws(() => readValue(wire, 0, metadata(TYPES.Variant), { ...parserOptions, useTemporal }), Error, 'Invalid sql_variant header length');
+    }
+  });
+
   it('transports exact offset values without legacy validation or temporal text coercion', async function() {
     const value = new Temporal.ZonedDateTime(1704067199999999900n, '-00:01');
     const expected = offsetWire(value.epochNanoseconds, -1, 7);
@@ -757,8 +764,8 @@ describe('date, time, datetime2 and datetimeoffset values', function() {
               reject(error);
             }
           };
-          const request = new Request('SELECT @bad', onFailure);
-          request.once('error', onFailure);
+          const request = new Request('SELECT @bad', prepare ? () => reject(new Error('Unexpected prepare callback')) : onFailure);
+          request.once('error', prepare ? onFailure : reject);
           request.addParameter('bad', TYPES.Time, undefined, prepare ? { scale: 8 } : undefined);
           if (prepare) {
             connection.prepare(request);
@@ -772,6 +779,41 @@ describe('date, time, datetime2 and datetimeoffset values', function() {
       }
     }
   });
+
+  for (const listen of [false, true]) {
+    it(`reports invalid prepare metadata without completing an active execution (${listen ? 'event' : 'callback'})`, async function() {
+      const connection = new Connection({ server: 'unused', options: { useTemporal: true } });
+      const callback = sinon.spy();
+      const errorEvent = sinon.spy();
+      const completed = sinon.spy();
+      const send = sinon.spy(connection, 'makeRequest');
+      const request = new Request('SELECT @p', callback);
+      request.addParameter('p', TYPES.Time, undefined, { scale: 8 });
+      request.on('requestCompleted', completed);
+      if (listen) {
+        request.on('error', errorEvent);
+      }
+      const activeError = new RequestError('active execution failed', 'EREQUEST');
+      try {
+        connection.request = request;
+        request.error = activeError;
+        request.cancel();
+        connection.prepare(request);
+        assert.isFalse(errorEvent.called || callback.called);
+        await new Promise<void>((resolve) => setImmediate(resolve));
+        const delivered = listen ? errorEvent : callback;
+        assert.isTrue(delivered.calledOnce);
+        assert.instanceOf(delivered.firstCall.args[0], InputError);
+        assert.isFalse((listen ? callback : errorEvent).called);
+        assert.isFalse(send.called || completed.called);
+        assert.strictEqual(connection.request, request);
+        assert.strictEqual(request.error, activeError);
+        assert.isTrue(request.canceled);
+      } finally {
+        connection.close();
+      }
+    });
+  }
 
   it('does not complete or alter an in-flight execution when a second execute has an invalid Temporal value', async function() {
     const connection = new Connection({ server: 'unused', options: { useTemporal: true } });
@@ -843,8 +885,8 @@ describe('date, time, datetime2 and datetimeoffset values', function() {
               assert.instanceOf(failure?.cause, TypeError);
               assert.include((failure?.cause as Error).message, 'TDS 7.3.A');
               assert.include(failure!.message, "'p'");
-              assert.strictEqual(errors, 0);
-              assert.strictEqual(callbacks, 1);
+              assert.strictEqual(errors, method === 'prepare' ? 1 : 0);
+              assert.strictEqual(callbacks, method === 'prepare' ? 0 : 1);
               assert.isFalse(makeRequest.called);
               assert.isUndefined(request.connection);
             }
