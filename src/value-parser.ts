@@ -343,7 +343,7 @@ function readValue(buf: Buffer, offset: number, metadata: Metadata, options: Par
       ({ offset, value: dataLength } = readUInt8(buf, offset));
 
       if (options.useTemporal) {
-        return readTemporal(buf, offset, dataLength, 'Time', metadata.scale);
+        return readTemporal(buf, offset, dataLength, 'Time', options, metadata.scale);
       }
 
       if (dataLength === 0) {
@@ -357,15 +357,7 @@ function readValue(buf: Buffer, offset: number, metadata: Metadata, options: Par
       let dataLength;
       ({ offset, value: dataLength } = readUInt8(buf, offset));
 
-      if (options.useTemporal) {
-        return readTemporal(buf, offset, dataLength, 'Date');
-      }
-
-      if (dataLength === 0) {
-        return new Result(null, offset);
-      }
-
-      return readDate(buf, offset, options.useUTC);
+      return readTemporal(buf, offset, dataLength, 'Date', options);
     }
 
     case 'DateTime2': {
@@ -373,7 +365,7 @@ function readValue(buf: Buffer, offset: number, metadata: Metadata, options: Par
       ({ offset, value: dataLength } = readUInt8(buf, offset));
 
       if (options.useTemporal) {
-        return readTemporal(buf, offset, dataLength, 'DateTime2', metadata.scale);
+        return readTemporal(buf, offset, dataLength, 'DateTime2', options, metadata.scale);
       }
 
       if (dataLength === 0) {
@@ -388,7 +380,7 @@ function readValue(buf: Buffer, offset: number, metadata: Metadata, options: Par
       ({ offset, value: dataLength } = readUInt8(buf, offset));
 
       if (options.useTemporal) {
-        return readTemporal(buf, offset, dataLength, 'DateTimeOffset', metadata.scale);
+        return readTemporal(buf, offset, dataLength, 'DateTimeOffset', options, metadata.scale);
       }
 
       if (dataLength === 0) {
@@ -506,8 +498,8 @@ function readVariant(buf: Buffer, offset: number, options: ParserOptions, dataLe
 
   dataLength = dataLength - propBytes - 2;
 
-  if (options.useTemporal && type !== undefined && isTemporalType(type.name)) {
-    return readTemporalVariant(buf, offset, variantLength, dataLength, type, propBytes);
+  if (type !== undefined && isTemporalType(type.name)) {
+    return readTemporalVariant(buf, offset, variantLength, dataLength, type, propBytes, options);
   }
 
   switch (type.name) {
@@ -529,12 +521,6 @@ function readVariant(buf: Buffer, offset: number, options: ParserOptions, dataLe
     case 'BigInt':
       return readBigInt(buf, offset);
 
-    case 'SmallDateTime':
-      return readSmallDateTime(buf, offset, options.useUTC);
-
-    case 'DateTime':
-      return readDateTime(buf, offset, options.useUTC);
-
     case 'Real':
       return readReal(buf, offset);
 
@@ -546,30 +532,6 @@ function readVariant(buf: Buffer, offset: number, options: ParserOptions, dataLe
 
     case 'Money':
       return readMoney(buf, offset);
-
-    case 'Date':
-      return readDate(buf, offset, options.useUTC);
-
-    case 'Time': {
-      let scale;
-      ({ value: scale, offset } = readUInt8(buf, offset));
-
-      return readTime(buf, offset, dataLength, scale, options.useUTC);
-    }
-
-    case 'DateTime2': {
-      let scale;
-      ({ value: scale, offset } = readUInt8(buf, offset));
-
-      return readDateTime2(buf, offset, dataLength, scale, options.useUTC);
-    }
-
-    case 'DateTimeOffset': {
-      let scale;
-      ({ value: scale, offset } = readUInt8(buf, offset));
-
-      return readDateTimeOffset(buf, offset, dataLength, scale);
-    }
 
     case 'VarBinary':
     case 'Binary': {
@@ -884,7 +846,7 @@ function readDateTimeOffset(buf: Buffer, offset: number, dataLength: number, sca
   return new Result(date, offset);
 }
 
-function readTemporalVariant(buf: Buffer, offset: number, variantLength: number, dataLength: number, type: DataType, propBytes: number): ValueResult {
+function readTemporalVariant(buf: Buffer, offset: number, variantLength: number, dataLength: number, type: DataType, propBytes: number, options: ParserOptions): ValueResult {
   if (type.name === 'DateTimeN') {
     throw new Error(`Invalid sql_variant value: unsupported base type ${type.name}.`);
   }
@@ -908,15 +870,21 @@ function readTemporalVariant(buf: Buffer, offset: number, variantLength: number,
     if (dataLength !== (type.name === 'DateTime' ? 8 : 4)) {
       throw new Error(`Invalid sql_variant value: the ${type.name} value does not match its data length of ${variantLength} bytes.`);
     }
-    result = readLegacyTemporal(buf, offset, type.name);
+    if (options.useTemporal) {
+      result = readLegacyTemporal(buf, offset, type.name);
+    } else {
+      return type.name === 'DateTime' ? readDateTime(buf, offset, options.useUTC) : readSmallDateTime(buf, offset, options.useUTC);
+    }
   } else {
     if (dataLength === 0) {
       throw new Error(`Invalid sql_variant value: the ${type.name} value is empty.`);
     }
-    result = readTemporal(buf, offset, dataLength, type.name as TemporalType, scale);
+    result = readTemporal(buf, offset, dataLength, type.name as TemporalType, options, scale);
   }
 
-  result.variantMetadata = { type, scale };
+  if (options.useTemporal) {
+    result.variantMetadata = { type, scale };
+  }
   return result;
 }
 
@@ -930,7 +898,7 @@ function readLegacyTemporal(buf: Buffer, offset: number, name: LegacyTemporalTyp
   return new Result(legacyDateTimeFromUnits(name, days, units), offset + dataLength);
 }
 
-function readTemporal(buf: Buffer, offset: number, dataLength: number, name: TemporalType, scale?: number): Result<unknown> {
+function readTemporal(buf: Buffer, offset: number, dataLength: number, name: TemporalType, options: ParserOptions, scale?: number): Result<unknown> {
   const resolvedScale = name === 'Date' ? 0 : validateTemporalScale(scale);
   const timeBytes = name === 'Date' ? 0 : timeLength(resolvedScale);
   const expectedLength = timeBytes + (name === 'Time' ? 0 : 3) + (name === 'DateTimeOffset' ? 2 : 0);
@@ -942,6 +910,19 @@ function readTemporal(buf: Buffer, offset: number, dataLength: number, name: Tem
   }
   if (buf.length < offset + dataLength) {
     throw new NotEnoughDataError(offset + dataLength);
+  }
+
+  if (!options.useTemporal) {
+    switch (name) {
+      case 'Date':
+        return readDate(buf, offset, options.useUTC);
+      case 'Time':
+        return readTime(buf, offset, dataLength, resolvedScale, options.useUTC);
+      case 'DateTime2':
+        return readDateTime2(buf, offset, dataLength, resolvedScale, options.useUTC);
+      case 'DateTimeOffset':
+        return readDateTimeOffset(buf, offset, dataLength, resolvedScale);
+    }
   }
 
   if (name === 'Date') {

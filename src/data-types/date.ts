@@ -1,5 +1,5 @@
 import { type DataType } from '../data-type';
-import { daysSinceYearOne, writeTemporal } from './temporal';
+import { daysSinceYearOne, rejectTemporalDateCoercion, writeTemporal } from './temporal';
 
 // globalDate is to be used for JavaScript's global 'Date' object to avoid name clashing with the 'Date' constant below
 const globalDate = global.Date;
@@ -41,6 +41,7 @@ const Date: DataType = {
     }
 
     if (!(value instanceof globalDate)) {
+      rejectTemporalDateCoercion(value);
       value = new globalDate(globalDate.parse(value));
     }
 

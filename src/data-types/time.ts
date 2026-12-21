@@ -1,5 +1,5 @@
 import { type DataType } from '../data-type';
-import { timeLength, writeTimeOfDay, writeTemporal, type TemporalValue } from './temporal';
+import { rejectTemporalDateCoercion, timeLength, writeTimeOfDay, writeTemporal, type TemporalValue } from './temporal';
 
 const Time: DataType = {
   id: 0x29,
@@ -47,6 +47,7 @@ const Time: DataType = {
     }
 
     if (!(value instanceof Date)) {
+      rejectTemporalDateCoercion(value);
       value = new Date(Date.parse(value));
     }
 

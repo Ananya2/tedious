@@ -161,6 +161,7 @@ Compared with the default behaviour, enabling `useTemporal` also means:
 
 Preserving `datetimeoffset` offsets requires `useTemporal`, not `useUTC`; the TDS 7.3.A minimum applies to Temporal parameters, not result decoding.
 The former `useNewTypes` option is rejected; migrate to `useTemporal`.
+Passing a Temporal object without `useTemporal: true` is rejected rather than converted to a `Date`.
 
 Temporal is planned to become the default in the next major version, at which
 point the `useTemporal` and `useUTC` options will be removed.
