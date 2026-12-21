@@ -5,7 +5,7 @@ import { type ColumnMetadata } from './colmetadata-token-parser';
 
 import { RowToken } from './token';
 
-import { isPLPStream, PLPReader, readValue, validateValueMetadata } from '../value-parser';
+import { isPLPStream, PLPReader, readValue } from '../value-parser';
 
 export interface Column {
   value: unknown;
@@ -36,8 +36,7 @@ export class ColumnValuesReader {
 
     while (this.columns.length < colMetadata.length) {
       const index = this.columns.length;
-      let metadata = colMetadata[index];
-      validateValueMetadata(metadata, parser.options);
+      const metadata = colMetadata[index];
 
       let value;
       if (nullBitmap !== undefined && (nullBitmap[index >> 3] & (1 << (index & 7)))) {
@@ -50,9 +49,6 @@ export class ColumnValuesReader {
         const result = readValue(parser.buffer, parser.position, metadata, parser.options);
         parser.position = result.offset;
         value = result.value;
-        if (result.variantMetadata !== undefined) {
-          metadata = { ...metadata, variantMetadata: result.variantMetadata };
-        }
       }
 
       this.columns.push({ value, metadata });

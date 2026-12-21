@@ -33,8 +33,7 @@ import SqlBatchPayload from './sqlbatch-payload';
 import MessageIO from './message-io';
 import { Parser as TokenStreamParser } from './token/token-stream-parser';
 import { Transaction, ISOLATION_LEVEL, assertValidIsolationLevel } from './transaction';
-import { ConnectionError, InputError, RequestError } from './errors';
-import { isTemporalType, hasTemporalColumns } from './data-types/temporal';
+import { ConnectionError, RequestError } from './errors';
 import { connectInParallel, connectInSequence } from './connector';
 import { name as libraryName } from './library';
 import { versions } from './tds-versions';
@@ -404,6 +403,7 @@ export interface InternalConnectionOptions {
   trustedServerNameAE: string | undefined;
   trustServerCertificate: boolean;
   useColumnNames: boolean;
+  useUTC: boolean;
   workstationId: undefined | string;
   lowerCaseGuids: boolean;
 }
@@ -854,6 +854,13 @@ export interface ConnectionOptions {
    * (default: `false`).
    */
   useColumnNames?: boolean;
+
+  /**
+   * A boolean determining whether to pass time values in UTC or local time.
+   *
+   * (default: `true`).
+   */
+  useUTC?: boolean;
 
   /**
    * The workstation ID (WSID) of the client, default os.hostname().
@@ -1340,6 +1347,7 @@ class Connection extends EventEmitter {
         trustedServerNameAE: undefined,
         trustServerCertificate: false,
         useColumnNames: false,
+        useUTC: true,
         workstationId: undefined,
         lowerCaseGuids: false
       }
@@ -1740,8 +1748,12 @@ class Connection extends EventEmitter {
         this.config.options.useColumnNames = config.options.useColumnNames;
       }
 
-      if ('useNewTypes' in config.options || 'useUTC' in config.options) {
-        throw new TypeError('The useNewTypes and useUTC options are no longer supported. SQL date/time values always use globalThis.Temporal.');
+      if (config.options.useUTC !== undefined) {
+        if (typeof config.options.useUTC !== 'boolean') {
+          throw new TypeError('The "config.options.useUTC" property must be of type boolean.');
+        }
+
+        this.config.options.useUTC = config.options.useUTC;
       }
 
       if (config.options.workstationId !== undefined) {
@@ -2726,14 +2738,7 @@ class Connection extends EventEmitter {
    * @private
    */
   resolveRequestParameter(parameter: Parameter): ResolvedParameter {
-    try {
-      return resolveParameter(parameter, this.databaseCollation, this.config.options);
-    } catch (error) {
-      if (isTemporalType(parameter.type.name) || (parameter.type.name === 'TVP' && hasTemporalColumns(parameter.value))) {
-        throw new InputError(`Input parameter '${parameter.name}' could not be validated`, { cause: error });
-      }
-      throw error;
-    }
+    return resolveParameter(parameter, this.databaseCollation, this.config.options);
   }
 
   /**
@@ -2793,13 +2798,10 @@ class Connection extends EventEmitter {
     }));
 
     if (request.parameters.length) {
-      const declarationParameters = request.parameters.map((parameter, index) => ({
-        ...parameter, scale: request.resolvedParameters[index].data.scale ?? parameter.scale
-      }));
       parameters.push(this.resolveRequestParameter({
         type: TYPES.NVarChar,
         name: 'params',
-        value: request.makeParamsParameter(declarationParameters),
+        value: request.makeParamsParameter(request.parameters),
         output: false,
         length: undefined,
         precision: undefined,
@@ -3003,31 +3005,6 @@ class Connection extends EventEmitter {
   prepare(request: Request, options?: ExecutionOptions): void
 
   prepare(request: Request, options?: ExecutionOptions) {
-    let declarationParameters = request.parameters;
-
-    try {
-      declarationParameters = request.parameters.map((parameter) => {
-        if (isTemporalType(parameter.type.name)) {
-          const resolved = this.resolveRequestParameter({ ...parameter, value: null });
-          return { ...parameter, ...resolved.data };
-        }
-        if (parameter.type.name === 'TVP' && hasTemporalColumns(parameter.value)) {
-          this.resolveRequestParameter(parameter);
-        }
-        return parameter;
-      });
-    } catch (error) {
-      if (!(error instanceof Error)) {
-        throw error;
-      }
-      process.nextTick(() => {
-        this.debug.log(error.message);
-        // No prepare started; the request may still belong to another execution.
-        request.emit('error', error);
-      });
-      return;
-    }
-
     const parameters: ResolvedParameter[] = [];
 
     parameters.push(this.resolveRequestParameter({
@@ -3043,7 +3020,7 @@ class Connection extends EventEmitter {
     parameters.push(this.resolveRequestParameter({
       type: TYPES.NVarChar,
       name: 'params',
-      value: declarationParameters.length ? request.makeParamsParameter(declarationParameters) : null,
+      value: request.parameters.length ? request.makeParamsParameter(request.parameters) : null,
       output: false,
       length: undefined,
       precision: undefined,
@@ -3136,8 +3113,7 @@ class Connection extends EventEmitter {
 
         executeParameters.push(this.resolveRequestParameter({
           ...parameter,
-          value: parameters ? parameters[parameter.name] :
-            isTemporalType(parameter.type.name) ? undefined : null
+          value: parameters ? parameters[parameter.name] : null
         }));
       }
     } catch (error: any) {

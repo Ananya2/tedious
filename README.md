@@ -95,27 +95,6 @@ validation in this mode. See the
 ## Documentation
 More documentation and code samples are available at [tediousjs.github.io/tedious/](https://tediousjs.github.io/tedious/)
 
-This fork prepares the proposed 21.0 breaking temporal API: all six SQL
-date/time families use `globalThis.Temporal` by default. `useNewTypes`,
-`useUTC`, JavaScript `Date` inputs and fractional sidecars are removed.
-Tedious neither bundles nor exports a Temporal implementation. Node 26+
-provides Temporal; applications on Node 22/24 must load
-`temporal-polyfill/global` before using temporal values. Other data types do
-not require Temporal.
-
-The scalar transport preserves exact `date`, `time` and `datetime2` values,
-the stored `datetimeoffset` offset, and native `datetime` tick and
-`smalldatetime` minute conversion, including finer fractional inputs. See the
-[temporal contract and migration guide](TEMPORAL_CONTRACT.md) for supported
-paths and explicit exclusions. This is local preparation, not an accepted
-upstream design or a published release. Changed source requires a newly
-identified and qualified package before consumption.
-Non-null temporal `sql_variant` results also include
-`column.metadata.variantMetadata`, with the stored Tedious `type` and the
-declared `scale` for `time`, `datetime2` and `datetimeoffset`. Values remain
-Temporal instances; shared column metadata is unchanged. The field is absent
-for nulls and non-temporal variants.
-
 ### Token acquisition cancellation
 
 Federated login passes its login `AbortSignal` to `TokenCredential.getToken`
