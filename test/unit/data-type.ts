@@ -1265,7 +1265,8 @@ describe('SmallDateTime', function() {
         [new Date(2015, 5, 18, 23, 59, 59), 42171],
         [new Date(2015, 5, 19, 0, 0, 0), 42172],
         [new Date(2015, 5, 19, 23, 59, 59), 42172],
-        [new Date(2015, 5, 20, 0, 0, 0), 42173]
+        [new Date(2015, 5, 20, 0, 0, 0), 42173],
+        [new Date(2024, 0, 1), 45290]
       ]) {
         const buffer = serialize(TYPES.SmallDateTime, { value }, optionsWithUTCFalse).data;
 
@@ -1652,6 +1653,10 @@ describe('TVP', function() {
       assert.deepEqual(await write({
         value: { columns, rows: { async *[Symbol.asyncIterator]() { yield rows[0]; } } }
       }, optionsWithUTCFalse), expected);
+
+      const getterColumns = columns.map(({ name, type }) => Object.defineProperty({ name, type }, 'type', { get: () => type, enumerable: false }));
+      const getterValue = Object.defineProperty({ columns: getterColumns, rows }, 'rows', { get: () => rows, enumerable: false });
+      assert.deepEqual(await write({ value: getterValue }, optionsWithUTCFalse), expected);
     });
 
     it('writes `null` values as a null table', async function() {

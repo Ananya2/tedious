@@ -33,6 +33,7 @@ const YEAR_ONE = epochDay(1, 1, 1);
  */
 export interface TemporalValue extends Date {
   nanosecondDelta?: number;
+  nanosecondsDelta?: number;
 }
 
 /**
@@ -70,16 +71,20 @@ export function timeLength(scale: number | undefined): number {
 
 /**
  * Writes the time of day of `value` as the number of 10^-scale second
- * intervals since midnight, in `timeLength(scale)` bytes.
+ * intervals since midnight, in `timeLength(scale)` bytes. Returns the day
+ * carry if rounding reaches the next midnight.
  */
-export function writeTimeOfDay(buffer: WritableTrackingBuffer, value: TemporalValue, scale: number, useUTC: boolean): void {
+export function writeTimeOfDay(buffer: WritableTrackingBuffer, value: TemporalValue, scale: number, useUTC: boolean): number {
   let timestamp = useUTC ?
     ((value.getUTCHours() * 60 + value.getUTCMinutes()) * 60 + value.getUTCSeconds()) * 1000 + value.getUTCMilliseconds() :
     ((value.getHours() * 60 + value.getMinutes()) * 60 + value.getSeconds()) * 1000 + value.getMilliseconds();
 
   timestamp = timestamp * Math.pow(10, scale - 3);
-  timestamp += (value.nanosecondDelta != null ? value.nanosecondDelta : 0) * Math.pow(10, scale);
+  timestamp += (value.nanosecondDelta ?? value.nanosecondsDelta ?? 0) * Math.pow(10, scale);
   timestamp = Math.round(timestamp);
+  const midnight = 86400 * Math.pow(10, scale);
+  const carry = timestamp === midnight ? 1 : 0;
+  timestamp -= carry * midnight;
 
   switch (scale) {
     case 0:
@@ -96,6 +101,14 @@ export function writeTimeOfDay(buffer: WritableTrackingBuffer, value: TemporalVa
     case 7:
       buffer.writeUInt40LE(timestamp);
   }
+
+  return carry;
+}
+
+export function writeDateWithCarry(buffer: WritableTrackingBuffer, value: Date, useUTC: boolean, carry: number): void {
+  const days = daysSinceYearOne(value, useUTC) + carry;
+  assertDayCount(days);
+  buffer.writeUInt24LE(days);
 }
 
 export type TemporalType = 'Date' | 'Time' | 'DateTime2' | 'DateTimeOffset';
@@ -276,10 +289,14 @@ export function writeTemporal(buffer: WritableTrackingBuffer, parameter: Paramet
   buffer.writeBuffer(data);
 }
 
-export function dateFromDays(days: number): Temporal.PlainDate {
+function assertDayCount(days: number): void {
   if (!Number.isInteger(days) || days < 0 || days > LAST_DAY) {
     throw new RangeError('Invalid temporal day count.');
   }
+}
+
+export function dateFromDays(days: number): Temporal.PlainDate {
+  assertDayCount(days);
   const Temporal = getTemporal();
   return new Temporal.PlainDate(1, 1, 1).add({ days });
 }

@@ -1,5 +1,5 @@
 import { type DataType } from '../data-type';
-import { daysSinceYearOne, timeLength, writeTimeOfDay, writeTemporal, type TemporalValue } from './temporal';
+import { writeDateWithCarry, timeLength, writeTimeOfDay, writeTemporal, type TemporalValue } from './temporal';
 
 const DateTime2: DataType & { resolveScale: NonNullable<DataType['resolveScale']> } = {
   id: 0x2A,
@@ -38,8 +38,8 @@ const DateTime2: DataType & { resolveScale: NonNullable<DataType['resolveScale']
     }
 
     buffer.writeUInt8(timeLength(parameter.scale) + 3);
-    writeTimeOfDay(buffer, value, parameter.scale!, options.useUTC);
-    buffer.writeUInt24LE(daysSinceYearOne(value, options.useUTC));
+    const carry = writeTimeOfDay(buffer, value, parameter.scale!, options.useUTC);
+    writeDateWithCarry(buffer, value, options.useUTC, carry);
   },
 
   validate: function(value: any, collation, options): null | number {
