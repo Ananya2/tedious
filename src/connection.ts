@@ -50,7 +50,7 @@ import Procedures from './special-stored-procedure';
 
 import { version } from '../package.json';
 import { URL } from 'url';
-import { AttentionTokenHandler, InitialSqlTokenHandler, Login7TokenHandler, RequestTokenHandler, TokenHandler } from './token/handler';
+import { AttentionTokenHandler, InitialSqlTokenHandler, Login7TokenHandler, RequestTokenHandler, TokenHandler, useUTCDeprecationWarning } from './token/handler';
 
 type BeginTransactionCallback =
   /**
@@ -404,6 +404,8 @@ export interface InternalConnectionOptions {
   trustedServerNameAE: string | undefined;
   trustServerCertificate: boolean;
   useColumnNames: boolean;
+  useTemporal: boolean;
+  useUTC: boolean;
   workstationId: undefined | string;
   lowerCaseGuids: boolean;
 }
@@ -854,6 +856,25 @@ export interface ConnectionOptions {
    * (default: `false`).
    */
   useColumnNames?: boolean;
+
+  /**
+   * A boolean determining whether date and time values are represented as
+   * `Temporal` objects instead of JavaScript `Date` objects, for both
+   * parameters and results. Requires `globalThis.Temporal`. Date and time
+   * parameters require TDS 7.3.A or later; this minimum does not apply to
+   * result decoding. See the "Date and time values" section of the README.
+   *
+   * (default: `false`).
+   */
+  useTemporal?: boolean;
+
+  /**
+   * A boolean determining whether to pass time values in UTC or local time.
+   * Has no effect when `useTemporal` is enabled.
+   *
+   * (default: `true`).
+   */
+  useUTC?: boolean;
 
   /**
    * The workstation ID (WSID) of the client, default os.hostname().
@@ -1340,6 +1361,8 @@ class Connection extends EventEmitter {
         trustedServerNameAE: undefined,
         trustServerCertificate: false,
         useColumnNames: false,
+        useTemporal: false,
+        useUTC: true,
         workstationId: undefined,
         lowerCaseGuids: false
       }
@@ -1740,8 +1763,28 @@ class Connection extends EventEmitter {
         this.config.options.useColumnNames = config.options.useColumnNames;
       }
 
-      if ('useNewTypes' in config.options || 'useUTC' in config.options) {
-        throw new TypeError('The useNewTypes and useUTC options are no longer supported. SQL date/time values always use globalThis.Temporal.');
+      if ('useNewTypes' in config.options) {
+        throw new TypeError('The "config.options.useNewTypes" property is no longer supported. Use "config.options.useTemporal" instead.');
+      }
+
+      if (config.options.useTemporal !== undefined) {
+        if (typeof config.options.useTemporal !== 'boolean') {
+          throw new TypeError('The "config.options.useTemporal" property must be of type boolean.');
+        }
+
+        this.config.options.useTemporal = config.options.useTemporal;
+      }
+
+      if (config.options.useUTC !== undefined) {
+        if (typeof config.options.useUTC !== 'boolean') {
+          throw new TypeError('The "config.options.useUTC" property must be of type boolean.');
+        }
+
+        this.config.options.useUTC = config.options.useUTC;
+
+        if (this.config.options.useTemporal) {
+          useUTCDeprecationWarning.emit();
+        }
       }
 
       if (config.options.workstationId !== undefined) {
@@ -2729,7 +2772,7 @@ class Connection extends EventEmitter {
     try {
       return resolveParameter(parameter, this.databaseCollation, this.config.options);
     } catch (error) {
-      if (isTemporalType(parameter.type.name) || (parameter.type.name === 'TVP' && hasTemporalColumns(parameter.value))) {
+      if (this.config.options.useTemporal && (isTemporalType(parameter.type.name) || (parameter.type.name === 'TVP' && hasTemporalColumns(parameter.value)))) {
         throw new InputError(`Input parameter '${parameter.name}' could not be validated`, { cause: error });
       }
       throw error;
@@ -2793,9 +2836,13 @@ class Connection extends EventEmitter {
     }));
 
     if (request.parameters.length) {
-      const declarationParameters = request.parameters.map((parameter, index) => ({
-        ...parameter, scale: request.resolvedParameters[index].data.scale ?? parameter.scale
-      }));
+      // With `useTemporal`, the default scale comes from the type rather than
+      // the value, so the declaration must use the resolved scale.
+      const declarationParameters = this.config.options.useTemporal ? request.parameters.map((parameter, index) => {
+        const scale = request.resolvedParameters[index].data.scale;
+        return isTemporalType(parameter.type.name) && scale !== undefined && scale !== parameter.scale ?
+          { ...parameter, scale } : parameter;
+      }) : request.parameters;
       parameters.push(this.resolveRequestParameter({
         type: TYPES.NVarChar,
         name: 'params',
@@ -3003,10 +3050,21 @@ class Connection extends EventEmitter {
   prepare(request: Request, options?: ExecutionOptions): void
 
   prepare(request: Request, options?: ExecutionOptions) {
-    let declarationParameters = request.parameters;
+    const parameters: ResolvedParameter[] = [];
 
+    parameters.push(this.resolveRequestParameter({
+      type: TYPES.Int,
+      name: 'handle',
+      value: undefined,
+      output: true,
+      length: undefined,
+      precision: undefined,
+      scale: undefined
+    }));
+
+    let declarationParameters = request.parameters;
     try {
-      declarationParameters = request.parameters.map((parameter) => {
+      declarationParameters = !this.config.options.useTemporal ? request.parameters : request.parameters.map((parameter) => {
         if (isTemporalType(parameter.type.name)) {
           const resolved = this.resolveRequestParameter({ ...parameter, value: null });
           return { ...parameter, ...resolved.data };
@@ -3020,25 +3078,25 @@ class Connection extends EventEmitter {
       if (!(error instanceof Error)) {
         throw error;
       }
+      // An invalid declaration must not affect another execution of this
+      // request that is in progress.
+      const activeExecution = this.request === request || request.connection?.request === request;
+
       process.nextTick(() => {
         this.debug.log(error.message);
-        // No prepare started; the request may still belong to another execution.
-        request.emit('error', error);
+        if (request.listenerCount('error') > 0) {
+          request.emit('error', error);
+          return;
+        }
+
+        const callback = activeExecution || this.request === request || request.connection?.request === request ?
+          request.userCallback :
+          originalCallback(request);
+        callback.call(request, error);
       });
+
       return;
     }
-
-    const parameters: ResolvedParameter[] = [];
-
-    parameters.push(this.resolveRequestParameter({
-      type: TYPES.Int,
-      name: 'handle',
-      value: undefined,
-      output: true,
-      length: undefined,
-      precision: undefined,
-      scale: undefined
-    }));
 
     parameters.push(this.resolveRequestParameter({
       type: TYPES.NVarChar,
@@ -3136,18 +3194,22 @@ class Connection extends EventEmitter {
 
         executeParameters.push(this.resolveRequestParameter({
           ...parameter,
-          value: parameters ? parameters[parameter.name] :
-            isTemporalType(parameter.type.name) ? undefined : null
+          value: parameters ? parameters[parameter.name] : null
         }));
       }
     } catch (error: any) {
-      request.error = error;
+      const activeExecution = (this.request === request || request.connection?.request === request) &&
+        this.config.options.useTemporal && error instanceof InputError;
+      if (!activeExecution) {
+        request.error = error;
+      }
+      // The request was never started, so it must not complete another
+      // execution of it that is in progress (see `originalCallback`).
+      const callback = activeExecution ? request.userCallback : originalCallback(request);
 
       process.nextTick(() => {
         this.debug.log(error.message);
-        // The request was never started, so it must not complete another
-        // execution of it that is in progress (see `originalCallback`).
-        originalCallback(request).call(request, error);
+        callback.call(request, error);
       });
 
       return;

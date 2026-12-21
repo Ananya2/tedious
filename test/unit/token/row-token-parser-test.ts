@@ -15,6 +15,7 @@ import WritableTrackingBuffer from '../../../src/tracking-buffer/writable-tracki
 import { Collation } from '../../../src/collation';
 
 const options = {
+  useUTC: false,
   tdsVersion: '7_2'
 } as ParserOptions;
 
@@ -1092,7 +1093,7 @@ describe('Row Token Parser', function() {
     // console.log(buffer)
 
     {
-      const parser = Parser.parseTokens([buffer.data], options, colMetadata);
+      const parser = Parser.parseTokens([buffer.data], { ...options, useUTC: false }, colMetadata);
 
       let result = await parser.next();
       assert.isFalse(result.done);
@@ -1101,8 +1102,8 @@ describe('Row Token Parser', function() {
       assert.instanceOf(token, RowToken);
       assert.strictEqual(token.columns.length, 1);
       assert.strictEqual(
-        token.columns[0].value.toString(),
-        '1900-01-03T00:00:45'
+        token.columns[0].value.getTime(),
+        new Date('January 3, 1900 00:00:45').getTime()
       );
 
       result = await parser.next();
@@ -1110,6 +1111,24 @@ describe('Row Token Parser', function() {
       assert.isTrue((await parser.next()).done);
     }
 
+    {
+      const parser = Parser.parseTokens([buffer.data], { ...options, useUTC: true }, colMetadata);
+
+      let result = await parser.next();
+      assert.isFalse(result.done);
+
+      const token = result.value;
+      assert.instanceOf(token, RowToken);
+      assert.strictEqual(token.columns.length, 1);
+      assert.strictEqual(
+        token.columns[0].value.getTime(),
+        new Date('January 3, 1900 00:00:45 GMT').getTime()
+      );
+
+      result = await parser.next();
+      assert.isTrue(result.done);
+      assert.isTrue((await parser.next()).done);
+    }
   });
 
   it('should parse datetimeN', async function() {
@@ -1119,7 +1138,7 @@ describe('Row Token Parser', function() {
       flags: 0,
       precision: undefined,
       scale: undefined,
-      dataLength: 8,
+      dataLength: undefined,
       schema: undefined,
       udtInfo: undefined,
       type: DateTimeN,

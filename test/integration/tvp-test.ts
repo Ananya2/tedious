@@ -62,7 +62,7 @@ describe('calling a procedure that takes and returns a TVP', function() {
         g float,
         h varchar (100),
         i nvarchar (100),
-        j uniqueidentifier
+        j datetime
       )
     `, done));
   });
@@ -164,7 +164,7 @@ describe('calling a procedure that takes and returns a TVP', function() {
       assert.strictEqual(columns[6].value, 6.6);
       assert.strictEqual(columns[7].value, 'asdf');
       assert.strictEqual(columns[8].value, 'asdf');
-      assert.strictEqual(columns[9].value, '01234567-89AB-CDEF-0123-456789ABCDEF');
+      assert.strictEqual(+columns[9].value, +new Date(Date.UTC(2014, 0, 1)));
     });
 
     const table = {
@@ -209,7 +209,7 @@ describe('calling a procedure that takes and returns a TVP', function() {
         },
         {
           name: 'j',
-          type: TYPES.UniqueIdentifier,
+          type: TYPES.DateTime,
           length: 100
         }
       ],
@@ -224,7 +224,7 @@ describe('calling a procedure that takes and returns a TVP', function() {
           6.6,
           'asdf',
           'asdf',
-          '01234567-89AB-CDEF-0123-456789ABCDEF'
+          new Date(Date.UTC(2014, 0, 1))
         ]
       ]
     };
@@ -286,7 +286,7 @@ describe('calling a procedure that takes and returns a TVP', function() {
         },
         {
           name: 'j',
-          type: TYPES.UniqueIdentifier
+          type: TYPES.DateTime
         }
       ],
       rows: [
@@ -300,7 +300,7 @@ describe('calling a procedure that takes and returns a TVP', function() {
           6.6,
           'asdf',
           'asdf',
-          '01234567-89AB-CDEF-0123-456789ABCDEF'
+          new Date(Date.UTC(2014, 0, 1))
         ]
       ]
     };
@@ -367,7 +367,7 @@ describe('calling a procedure that takes and returns a TVP', function() {
         },
         {
           name: 'j',
-          type: TYPES.UniqueIdentifier,
+          type: TYPES.DateTime,
           length: 100
         }
       ],
@@ -383,7 +383,7 @@ describe('calling a procedure that takes and returns a TVP', function() {
           6.6,
           'asdf',
           'asdf',
-          '01234567-89AB-CDEF-0123-456789ABCDEF'
+          new Date(Date.UTC(2014, 0, 1))
         ]
       ]
     };

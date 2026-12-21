@@ -4,7 +4,7 @@ import { type Collation } from '../collation';
 import { InputError } from '../errors';
 import WritableTrackingBuffer from '../tracking-buffer/writable-tracking-buffer';
 import { isAsyncIterable } from './plp-stream';
-import { hasTemporalColumns } from './temporal';
+import { hasTemporalColumns, isTemporalType } from './temporal';
 
 const TVP_TYPE_ID = 0xF3;
 
@@ -174,7 +174,7 @@ const TVP: DataType = {
     // A TVP's `writeValue` always returns the rest of the write, whether
     // its rows are an array or an async iterable.
     const data: ParameterData<TvpValue | null> = { value: validateTable(parameter.value) };
-    if (hasTemporalColumns(data.value)) {
+    if (options.useTemporal && hasTemporalColumns(data.value)) {
       throw new TypeError('Temporal TVP columns are not supported.');
     }
     if (collation) {
@@ -189,11 +189,26 @@ const TVP: DataType = {
   },
 
   async * writeValue(buffer, parameter, options) {
-    const value = parameter.value as TvpValue | null;
+    let value = parameter.value as TvpValue | null;
 
     if (value == null) {
       buffer.writeBuffer(NULL_TABLE);
       return;
+    }
+
+    if (hasTemporalColumns(value)) {
+      value = {
+        name: value.name,
+        schema: value.schema,
+        rows: value.rows,
+        columns: value.columns.map((column) => {
+          if (column.scale == null && isTemporalType(column.type.name) && column.type.resolveScale) {
+            const { name, type, length, precision } = column;
+            return { name, type, length, precision, scale: column.type.resolveScale({ name, type, length, precision, value: undefined, output: false }) };
+          }
+          return column;
+        })
+      };
     }
 
     if (Array.isArray(value.rows)) {

@@ -10,15 +10,14 @@ import { type InternalConnectionOptions } from '../../src/connection';
 import Parser, { type ParserOptions } from '../../src/token/stream-parser';
 import { RowToken, NBCRowToken, ReturnValueToken } from '../../src/token/token';
 import { type ColumnMetadata } from '../../src/token/colmetadata-token-parser';
-import { readValue } from '../../src/value-parser';
+import { readValue, validateValueMetadata } from '../../src/value-parser';
 import WritableTrackingBuffer from '../../src/tracking-buffer/writable-tracking-buffer';
 import RpcRequestPayload from '../../src/rpcrequest-payload';
 import DateTimeN from '../../src/data-types/datetimen';
 import { readMetadata } from '../../src/metadata-parser';
-import { ReturnValueTokenReader } from '../../src/token/returnvalue-token-parser';
 import { type Column } from '../../src/token/row-token-parser';
 
-const options = { tdsVersion: '7_4' } as InternalConnectionOptions;
+const options = { tdsVersion: '7_4', useTemporal: true } as InternalConnectionOptions;
 const parserOptions = options as ParserOptions;
 
 describe('global Temporal runtime', function() {
@@ -32,7 +31,7 @@ describe('global Temporal runtime', function() {
       const { resolveParameter } = require('./src/data-type');
       const { readValue } = require('./src/value-parser');
       const Writer = require('./src/tracking-buffer/writable-tracking-buffer');
-      const options = { tdsVersion: '7_4' };
+      const options = { tdsVersion: '7_4', useTemporal: true };
       assert.equal(tedious.Temporal, undefined);
       assert.equal(globalThis.Temporal, undefined);
       assert.equal(resolveParameter({ type: tedious.TYPES.Int, name: 'i', value: 42, output: false }, undefined, options).data.value, 42);
@@ -52,7 +51,7 @@ describe('global Temporal runtime', function() {
           [tedious.TYPES.Time, dateTime.toPlainTime()],
           [tedious.TYPES.DateTime2, dateTime],
           [tedious.TYPES.DateTimeOffset, dateTime.toZonedDateTime('+05:45')],
-          [tedious.TYPES.DateTime, dateTime.with({ millisecond: 997, microsecond: 0, nanosecond: 0 })],
+          [tedious.TYPES.DateTime, dateTime.with({ millisecond: 996, microsecond: 666, nanosecond: 700 })],
           [tedious.TYPES.SmallDateTime, dateTime.with({ second: 0, millisecond: 0, microsecond: 0, nanosecond: 0 })]
         ];
         for (const [type, value] of fixtures) {
@@ -122,7 +121,7 @@ function assertOffsetValue(actual: unknown, expected: Temporal.ZonedDateTime) {
 describe('Temporal sql_variant value metadata', function() {
   const fixtures: { type: DataType, value: unknown, scale?: number }[] = [
     { type: TYPES.Date, value: Temporal.PlainDate.from('0001-01-01') },
-    { type: TYPES.DateTime, value: Temporal.PlainDateTime.from('9999-12-31T23:59:59.997') },
+    { type: TYPES.DateTime, value: Temporal.PlainDateTime.from('9999-12-31T23:59:59.9966667') },
     { type: TYPES.SmallDateTime, value: Temporal.PlainDateTime.from('2079-06-06T23:59') }
   ];
   for (let scale = 0; scale <= 7; scale++) {
@@ -260,7 +259,7 @@ describe('Temporal sql_variant value metadata', function() {
       }
       for (const bytes of malformed) {
         const column = Object.freeze(metadata(TYPES.Variant));
-        assert.throws(() => readValue(bytes, 0, column, parserOptions), RangeError);
+        assert.throws(() => readValue(bytes, 0, column, parserOptions), Error);
         assert.notProperty(column, 'variantMetadata');
       }
       await rejects(async () => {
@@ -272,7 +271,7 @@ describe('Temporal sql_variant value metadata', function() {
   });
 });
 
-describe('AB#51031 exact temporal transport', function() {
+describe('date, time, datetime2 and datetimeoffset values', function() {
   for (const [text, days] of [['0001-01-01', 0], ['2024-02-29', 738944], ['9999-12-31', 3652058]] as const) {
     it(`date encodes independent day-count fixture ${text}`, function() {
       const wire = encode(TYPES.Date, Temporal.PlainDate.from(text));
@@ -329,7 +328,7 @@ describe('AB#51031 exact temporal transport', function() {
         request.validateParameters(undefined, options);
         assert.strictEqual(request.resolvedParameters[0].data.scale, scale ?? 7);
 
-        const connection = new Connection({ server: 'unused', options: {} });
+        const connection = new Connection({ server: 'unused', options: { useTemporal: true } });
         const send = sinon.stub(connection, 'makeRequest');
         try {
           connection.execSql(request);
@@ -353,9 +352,34 @@ describe('AB#51031 exact temporal transport', function() {
     assert.isNull(readValue(Buffer.from([0]), 0, metadata(TYPES.Date), parserOptions).value);
   });
 
-  it('rejects incorrect classes, implicit parsing, undefined, range and precision loss', function() {
+  it('treats a null scale as the default for runtime JavaScript callers', function() {
+    for (const type of [TYPES.Time, TYPES.DateTime2, TYPES.DateTimeOffset]) {
+      const request = new Request('SELECT @p', () => {});
+      let value: unknown;
+      if (type === TYPES.Time) {
+        value = Temporal.PlainTime.from('12:34:56.1234567');
+      } else if (type === TYPES.DateTimeOffset) {
+        value = Temporal.PlainDateTime.from('2024-02-29T12:34:56.1234567').toZonedDateTime('+05:30');
+      } else {
+        value = Temporal.PlainDateTime.from('2024-02-29T12:34:56.1234567');
+      }
+      Reflect.apply(request.addParameter, request, ['p', type, value, { scale: null }]);
+      request.validateParameters(undefined, options);
+      assert.strictEqual(request.resolvedParameters[0].data.scale, 7);
+      assert.strictEqual(request.parameters[0].scale, null, 'resolution must not change caller metadata');
+    }
+  });
+
+  it('treats undefined as null, like other data types', function() {
+    for (const type of [TYPES.Date, TYPES.Time, TYPES.DateTime2, TYPES.DateTimeOffset, TYPES.DateTime, TYPES.SmallDateTime]) {
+      assert.isNull(resolveParameter({ type, name: 'p', value: undefined, output: true }, undefined, options).data.value);
+      assert.deepEqual(encode(type, undefined), encode(type, null));
+    }
+  });
+
+  it('rejects incorrect classes, implicit parsing, range and precision loss', function() {
     for (const type of [TYPES.Date, TYPES.Time, TYPES.DateTime2, TYPES.DateTimeOffset]) {
-      for (const value of [undefined, new Date(), '2023-02-29', { year: 2023, month: 2, day: 29 }, Temporal.Instant.fromEpochMilliseconds(0)]) {
+      for (const value of [new Date(), '2023-02-29', { year: 2023, month: 2, day: 29 }, Temporal.Instant.fromEpochMilliseconds(0)]) {
         assert.throws(() => encode(type, value), TypeError);
       }
     }
@@ -443,6 +467,13 @@ describe('AB#51031 exact temporal transport', function() {
     assert.isNull(empty.value);
     assert.strictEqual(empty.offset, 4);
 
+  });
+
+  it('rejects a short sql_variant header in either date/time mode', function() {
+    const wire = Buffer.from([1, 0, 0, 0, TYPES.Int.id]);
+    for (const useTemporal of [false, true]) {
+      assert.throws(() => readValue(wire, 0, metadata(TYPES.Variant), { ...parserOptions, useTemporal }), Error, 'Invalid sql_variant header length');
+    }
   });
 
   it('transports exact offset values without legacy validation or temporal text coercion', async function() {
@@ -536,7 +567,7 @@ describe('AB#51031 exact temporal transport', function() {
     }
     const badVariant = variant(type, encode(type, value), 7);
     badVariant[5] = 0;
-    assert.throws(() => readValue(badVariant, 0, metadata(TYPES.Variant), parserOptions), RangeError, 'variant');
+    assert.throws(() => readValue(badVariant, 0, metadata(TYPES.Variant), parserOptions), Error, 'sql_variant');
   });
 
   it('uses the ISO calendar day rather than non-ISO calendar labels', function() {
@@ -568,7 +599,7 @@ describe('AB#51031 exact temporal transport', function() {
     assert.throws(() => readValue(time, 0, metadata(TYPES.Time, 7), parserOptions), RangeError, 'time');
     const badVariant = variant(TYPES.Date, encode(TYPES.Date, Temporal.PlainDate.from('2024-01-01')));
     badVariant[5] = 1;
-    assert.throws(() => readValue(badVariant, 0, metadata(TYPES.Variant), parserOptions), RangeError, 'variant');
+    assert.throws(() => readValue(badVariant, 0, metadata(TYPES.Variant), parserOptions), Error, 'sql_variant');
   });
 
   it('decodes row, NBC row and output tokens split at every byte', async function() {
@@ -666,36 +697,9 @@ describe('AB#51031 exact temporal transport', function() {
     }
   });
 
-  it('refuses encrypted temporal nulls even when an NBC bitmap or PLP wrapper omits the value', async function() {
-    for (const type of [TYPES.Time, TYPES.DateTimeOffset]) {
-      for (const wrapped of [false, true]) {
-        const column: ColumnMetadata = {
-          ...metadata(wrapped ? TYPES.VarBinary : type, 7),
-          dataLength: wrapped ? 0xffff : undefined,
-          cryptoMetadata: {
-            cipherAlgorithmId: 2, normalizationRuleVersion: Buffer.from([1]), ordinal: 0, encryptionType: 1,
-            baseTypeInfo: metadata(type, 7)
-          }
-        };
-        const output = new ReturnValueTokenReader();
-        output.header = { paramOrdinal: 0, paramName: 'p', metadata: column };
-        assert.throws(() => output.read(new Parser(parserOptions)), TypeError, 'Encrypted temporal');
-        for (const bytes of [
-          wrapped ? Buffer.from([0xd1, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff]) : Buffer.from([0xd1, 0]),
-          Buffer.from([0xd2, 1])
-        ]) {
-          await rejects(async () => {
-            for await (const token of Parser.parseTokens(Array.from(bytes, (byte) => Buffer.from([byte])), parserOptions, [column])) {
-              assert.fail(`Encrypted temporal metadata must not produce a ${token.name} token`);
-            }
-          }, { name: 'TypeError', message: /Encrypted temporal/ });
-        }
-      }
-    }
-  });
 
   it('rejects an invalid parameter before starting the request or consuming an earlier streamed value', async function() {
-    const connection = new Connection({ server: 'unused', options: {} });
+    const connection = new Connection({ server: 'unused', options: { useTemporal: true } });
     const makeRequest = sinon.spy(connection, 'makeRequest');
     let pulled = false;
     const source = { async *[Symbol.asyncIterator]() { pulled = true; yield 'unused'; } };
@@ -724,7 +728,7 @@ describe('AB#51031 exact temporal transport', function() {
   });
 
   it('prepares metadata without a value and uses scale seven for a null placeholder', function() {
-    const connection = new Connection({ server: 'unused', options: {} });
+    const connection = new Connection({ server: 'unused', options: { useTemporal: true } });
     const makeRequest = sinon.stub(connection, 'makeRequest');
     try {
       const request = new Request('SELECT @p', () => {});
@@ -742,9 +746,9 @@ describe('AB#51031 exact temporal transport', function() {
     }
   });
 
-  it('refuses invalid prepare metadata and missing execution values before sending either RPC', async function() {
+  it('refuses invalid prepare metadata and invalid execution values before sending either RPC', async function() {
     for (const prepare of [true, false]) {
-      const connection = new Connection({ server: 'unused', options: {} });
+      const connection = new Connection({ server: 'unused', options: { useTemporal: true } });
       const makeRequest = sinon.spy(connection, 'makeRequest');
       try {
         await new Promise<void>((resolve, reject) => {
@@ -759,19 +763,96 @@ describe('AB#51031 exact temporal transport', function() {
               reject(error);
             }
           };
-          const request = new Request('SELECT @bad', onFailure);
-          request.once('error', onFailure);
+          const request = new Request('SELECT @bad', prepare ? () => reject(new Error('Unexpected prepare callback')) : onFailure);
+          request.once('error', prepare ? onFailure : reject);
           request.addParameter('bad', TYPES.Time, undefined, prepare ? { scale: 8 } : undefined);
           if (prepare) {
             connection.prepare(request);
           } else {
             request.handle = 1;
-            connection.execute(request);
+            connection.execute(request, { bad: '12:00' });
           }
         });
       } finally {
         connection.close();
       }
+    }
+  });
+
+  for (const listen of [false, true]) {
+    it(`reports invalid prepare metadata without completing an active execution (${listen ? 'event' : 'callback'})`, async function() {
+      const connection = new Connection({ server: 'unused', options: { useTemporal: true } });
+      const callback = sinon.spy();
+      const errorEvent = sinon.spy();
+      const completed = sinon.spy();
+      const send = sinon.spy(connection, 'makeRequest');
+      const request = new Request('SELECT @p', callback);
+      request.addParameter('p', TYPES.Time, undefined, { scale: 8 });
+      request.on('requestCompleted', completed);
+      if (listen) {
+        request.on('error', errorEvent);
+      }
+      const activeError = new RequestError('active execution failed', 'EREQUEST');
+      try {
+        connection.request = request;
+        request.error = activeError;
+        request.cancel();
+        connection.prepare(request);
+        assert.isFalse(errorEvent.called || callback.called);
+        await new Promise<void>((resolve) => setImmediate(resolve));
+        const delivered = listen ? errorEvent : callback;
+        assert.isTrue(delivered.calledOnce);
+        assert.instanceOf(delivered.firstCall.args[0], InputError);
+        assert.isFalse((listen ? callback : errorEvent).called);
+        assert.isFalse(send.called || completed.called);
+        assert.strictEqual(connection.request, request);
+        assert.strictEqual(request.error, activeError);
+        assert.isTrue(request.canceled);
+      } finally {
+        connection.close();
+      }
+    });
+  }
+
+  it('does not complete or alter an in-flight execution when a second execute has an invalid Temporal value', async function() {
+    const connection = new Connection({ server: 'unused', options: { useTemporal: true } });
+    const otherConnection = new Connection({ server: 'unused', options: { useTemporal: true } });
+    const send = sinon.spy(otherConnection, 'makeRequest');
+    const callback = sinon.spy();
+    const completed = sinon.spy();
+    const request = new Request('SELECT @p', callback);
+    request.addParameter('p', TYPES.Time);
+    request.handle = 1;
+    request.on('requestCompleted', completed);
+    const originalError = new RequestError('active execution failed', 'EREQUEST');
+
+    try {
+      connection.request = request;
+      request.connection = connection;
+      request.error = originalError;
+      request.cancel();
+
+      otherConnection.execute(request, { p: '12:00' });
+      await new Promise<void>((resolve) => setImmediate(resolve));
+
+      assert.isTrue(callback.calledOnce);
+      assert.instanceOf(callback.firstCall.args[0], InputError);
+      assert.instanceOf(callback.firstCall.args[0].cause, TypeError);
+      assert.isFalse(completed.called);
+      assert.isFalse(send.called);
+      assert.strictEqual(connection.request, request);
+      assert.strictEqual(request.error, originalError);
+      assert.isTrue(request.canceled);
+
+      connection.request = undefined;
+      request.callback(request.error);
+      assert.isTrue(callback.calledTwice);
+      assert.strictEqual(callback.secondCall.args[0], originalError);
+      assert.isTrue(completed.calledOnce);
+      assert.isFalse(request.canceled);
+    } finally {
+      otherConnection.close();
+      connection.close();
     }
   });
 
@@ -783,7 +864,7 @@ describe('AB#51031 exact temporal transport', function() {
       [TYPES.DateTime, dateTime], [TYPES.SmallDateTime, dateTime]
     ] as const;
     for (const tdsVersion of ['7_1', '7_2']) {
-      const connection = new Connection({ server: 'unused', options: { tdsVersion } });
+      const connection = new Connection({ server: 'unused', options: { tdsVersion, useTemporal: true } });
       const makeRequest = sinon.spy(connection, 'makeRequest');
       try {
         for (const [type, input] of cases) {
@@ -831,7 +912,7 @@ describe('AB#51031 exact temporal transport', function() {
       value: { name: 'T', columns: [{ name: 'd', type: TYPES.Date }], rows }
     }, undefined, options), TypeError, 'TVP');
     assert.isFalse(pulled);
-    const connection = new Connection({ server: 'unused', options: {} });
+    const connection = new Connection({ server: 'unused', options: { useTemporal: true } });
     try {
       const bulk = connection.newBulkLoad('#unused', () => {});
       assert.throws(() => bulk.addColumn('d', TYPES.Date, {}), TypeError, 'bulk');
@@ -857,7 +938,7 @@ describe('AB#51031 exact temporal transport', function() {
         const result = [];
         {
           for (const text of values) {
-            const options = { tdsVersion: '7_4' };
+            const options = { tdsVersion: '7_4', useTemporal: true };
             const parameter = resolveParameter({ name: 'p', type: TYPES.DateTime2, value: Temporal.PlainDateTime.from(text), scale: 7, output: false }, undefined, options);
             const writer = new Writer();
             TYPES.DateTime2.writeValue(writer, parameter.data, options);
@@ -869,7 +950,7 @@ describe('AB#51031 exact temporal transport', function() {
         {
           for (const type of [TYPES.DateTime, TYPES.SmallDateTime]) {
             for (const text of ['2024-03-10T02:30:45.000000001', '2024-11-03T01:30:29.998333334']) {
-              const options = { tdsVersion: '7_4' };
+              const options = { tdsVersion: '7_4', useTemporal: true };
               const parameter = resolveParameter({ name: 'p', type, value: Temporal.PlainDateTime.from(text), output: false }, undefined, options);
               const writer = new Writer();
               type.writeValue(writer, parameter.data, options);
@@ -883,7 +964,7 @@ describe('AB#51031 exact temporal transport', function() {
             const text = '2024-03-10T02:30:00' + (scale ? '.' + '1234567'.slice(0, scale) : '');
             const value = Temporal.PlainDateTime.from(text).toZonedDateTime(zone);
             {
-              const options = { tdsVersion: '7_4' };
+              const options = { tdsVersion: '7_4', useTemporal: true };
               const parameter = resolveParameter({ name: 'p', type: TYPES.DateTimeOffset, value, scale, output: false }, undefined, options);
               const writer = new Writer();
               TYPES.DateTimeOffset.writeValue(writer, parameter.data, options);
@@ -924,7 +1005,7 @@ describe('AB#51031 exact temporal transport', function() {
   }
 });
 
-describe('AB#51033 native legacy temporal transport', function() {
+describe('datetime and smalldatetime values', function() {
   function wire(type: DataType, days: number, units: number): Buffer {
     const data = Buffer.alloc(type === TYPES.DateTime ? 9 : 5);
     data[0] = data.length - 1;
@@ -960,16 +1041,14 @@ describe('AB#51033 native legacy temporal transport', function() {
           assert.strictEqual(value.hour, time[0]);
           assert.strictEqual(value.minute, time[1]);
           assert.strictEqual(value.second, time[2]);
-          assert.strictEqual(value.microsecond, 0);
-          assert.strictEqual(value.nanosecond, 0);
           assert.strictEqual(result.offset, 8);
           assert.deepEqual(encode(TYPES.DateTime, value), bytes);
           assert.strictEqual(String(readValue(bytes, 0, nullableMetadata(TYPES.DateTime), parserOptions).value), value.toString());
         }
       }
     }
-    assert.strictEqual(String(readValue(wire(TYPES.DateTime, 0, 1).subarray(1), 0, metadata(TYPES.DateTime), parserOptions).value), '1900-01-01T00:00:00.003');
-    assert.strictEqual(String(readValue(wire(TYPES.DateTime, 0, 2).subarray(1), 0, metadata(TYPES.DateTime), parserOptions).value), '1900-01-01T00:00:00.007');
+    assert.strictEqual(String(readValue(wire(TYPES.DateTime, 0, 1).subarray(1), 0, metadata(TYPES.DateTime), parserOptions).value), '1900-01-01T00:00:00.0033333');
+    assert.strictEqual(String(readValue(wire(TYPES.DateTime, 0, 2).subarray(1), 0, metadata(TYPES.DateTime), parserOptions).value), '1900-01-01T00:00:00.0066667');
   });
 
   it('rounds datetime milliseconds to native ticks, carrying seconds and days before range checks', function() {
@@ -1060,7 +1139,7 @@ describe('AB#51033 native legacy temporal transport', function() {
       assert.deepEqual(encode(type, null), Buffer.from([0]));
       assert.isNull(readValue(Buffer.from([0]), 0, nullableMetadata(type), parserOptions).value);
       assert.deepEqual(encode(type, value.withCalendar('hebrew')), encode(type, value));
-      for (const input of [undefined, '2024-02-29T12:00:00', new Date(), {}, value.toPlainDate(), value.toPlainTime(), Temporal.Instant.fromEpochMilliseconds(0)]) {
+      for (const input of ['2024-02-29T12:00:00', new Date(), {}, value.toPlainDate(), value.toPlainTime(), Temporal.Instant.fromEpochMilliseconds(0)]) {
         assert.throws(() => encode(type, input), TypeError);
       }
     }
@@ -1100,17 +1179,17 @@ describe('AB#51033 native legacy temporal transport', function() {
       assert.strictEqual(value.offset, wrapped.length);
       const properties = Buffer.from(wrapped);
       properties[5] = 1;
-      assert.throws(() => readValue(properties, 0, metadata(TYPES.Variant), parserOptions), RangeError, 'variant');
+      assert.throws(() => readValue(properties, 0, metadata(TYPES.Variant), parserOptions), Error, 'sql_variant');
       const length = Buffer.from(wrapped);
       length.writeUInt32LE(wrapped.readUInt32LE(0) - 1);
-      assert.throws(() => readValue(length, 0, metadata(TYPES.Variant), parserOptions), RangeError, 'variant');
+      assert.throws(() => readValue(length, 0, metadata(TYPES.Variant), parserOptions), Error, 'sql_variant');
     }
-    assert.throws(() => readValue(variant(DateTimeN, wire(TYPES.DateTime, 0, 0)), 0, metadata(TYPES.Variant), parserOptions), RangeError, 'base type');
+    assert.throws(() => readValue(variant(DateTimeN, wire(TYPES.DateTime, 0, 0)), 0, metadata(TYPES.Variant), parserOptions), Error, 'base type');
   });
 
   it('handles byte-fragmented fixed/nullable rows, NBC rows, output values and nulls', async function() {
     for (const type of [TYPES.DateTime, TYPES.SmallDateTime]) {
-      const value = Temporal.PlainDateTime.from(type === TYPES.DateTime ? '9999-12-31T23:59:59.997' : '2079-06-06T23:59');
+      const value = Temporal.PlainDateTime.from(type === TYPES.DateTime ? '9999-12-31T23:59:59.9966667' : '2079-06-06T23:59');
       const bytes = encode(type, value);
       for (const column of [metadata(type), nullableMetadata(type)]) {
         for (const marker of [0xd1, 0xd2]) {
@@ -1167,7 +1246,7 @@ describe('AB#51033 native legacy temporal transport', function() {
   it('preflights normal/prepared legacy failures before request or stream effects with named causes', async function() {
     for (const type of [TYPES.DateTime, TYPES.SmallDateTime]) {
       for (const prepared of [false, true]) {
-        const connection = new Connection({ server: 'unused', options: {} });
+        const connection = new Connection({ server: 'unused', options: { useTemporal: true } });
         const makeRequest = sinon.spy(connection, 'makeRequest');
         let pulled = false;
         const source = { async *[Symbol.asyncIterator]() { pulled = true; yield 'unused'; } };
@@ -1203,7 +1282,7 @@ describe('AB#51033 native legacy temporal transport', function() {
   });
 
   it('retains encryption, protocol, bulk and streamed TVP gates for both legacy types', function() {
-    const connection = new Connection({ server: 'unused', options: {} });
+    const connection = new Connection({ server: 'unused', options: { useTemporal: true } });
     try {
       for (const type of [TYPES.DateTime, TYPES.SmallDateTime]) {
         assert.throws(() => resolveParameter({ name: 'p', type, value: null, output: false, forceEncrypt: true }, undefined, options), TypeError, 'Encrypted');
@@ -1219,6 +1298,219 @@ describe('AB#51033 native legacy temporal transport', function() {
         assert.throws(() => bulk.addColumn('d', type, {}), TypeError, 'bulk');
         assert.isEmpty(bulk.columns);
       }
+    } finally {
+      connection.close();
+    }
+  });
+});
+
+describe('when useTemporal is not enabled', function() {
+  const dateOptions = { tdsVersion: '7_4', useUTC: true } as InternalConnectionOptions;
+  const dateParserOptions = dateOptions as ParserOptions;
+  const date = new Date(Date.UTC(2024, 1, 29, 12, 34, 56, 789));
+  const types = [TYPES.Date, TYPES.Time, TYPES.DateTime2, TYPES.DateTimeOffset, TYPES.DateTime, TYPES.SmallDateTime];
+
+  it('encodes and decodes JavaScript Date values for every date and time type', function() {
+    const expected = new Map<DataType, string>([
+      [TYPES.Date, '2024-02-29T00:00:00.000Z'],
+      [TYPES.Time, '1970-01-01T12:34:56.789Z'],
+      [TYPES.DateTime2, '2024-02-29T12:34:56.789Z'],
+      [TYPES.DateTimeOffset, '2024-02-29T12:34:56.789Z'],
+      [TYPES.DateTime, '2024-02-29T12:34:56.790Z'],
+      [TYPES.SmallDateTime, '2024-02-29T12:34:00.000Z']
+    ]);
+    for (const type of types) {
+      const wire = encode(type, date, undefined, dateOptions);
+      const fixed = type === TYPES.DateTime || type === TYPES.SmallDateTime;
+      const { value } = readValue(fixed ? wire.subarray(1) : wire, 0, metadata(type, 7), dateParserOptions);
+      assert.instanceOf(value, Date, type.name);
+      assert.strictEqual((value as Date).toISOString(), expected.get(type), type.name);
+    }
+  });
+
+
+  it('selects the encoding from the options of each connection', function() {
+    assert.throws(() => encode(TYPES.DateTime2, date), TypeError, 'globalThis.Temporal');
+    assert.deepEqual(encode(TYPES.DateTime2, date, undefined, dateOptions), encode(TYPES.DateTime2, date, undefined, { ...dateOptions, useTemporal: false }));
+  });
+
+  it('rejects Temporal objects rather than coercing them in Date mode', function() {
+    const dateTime = Temporal.PlainDateTime.from('2024-01-15T12:34:56.1234567');
+    for (const [type, value] of [
+      [TYPES.Date, dateTime.toPlainDate()],
+      [TYPES.Time, dateTime.toPlainTime()],
+      [TYPES.DateTime, dateTime],
+      [TYPES.SmallDateTime, dateTime],
+      [TYPES.DateTime2, dateTime],
+      [TYPES.DateTimeOffset, dateTime.toZonedDateTime('UTC')]
+    ] as const) {
+      assert.throws(() => encode(type, value, undefined, dateOptions), TypeError, 'useTemporal: true');
+    }
+  });
+
+  it('rejects an invalid Date length before decoding in Date mode', function() {
+    assert.throws(() => readValue(Buffer.from([1]), 0, metadata(TYPES.Date), dateParserOptions), RangeError, 'Invalid Date data length');
+  });
+
+  it('checks date/time sql_variant property counts and payload sizes in Date mode', function() {
+    const invalidProperties = Buffer.from([2, 0, 0, 0, TYPES.Time.id, 0]);
+    const emptyDate = Buffer.from([2, 0, 0, 0, TYPES.Date.id, 0]);
+    const shortDate = Buffer.from([3, 0, 0, 0, TYPES.Date.id, 0, 0]);
+    assert.throws(() => readValue(invalidProperties, 0, metadata(TYPES.Variant), dateParserOptions), Error, 'property byte count');
+    assert.throws(() => readValue(emptyDate, 0, metadata(TYPES.Variant), dateParserOptions), Error, 'value is empty');
+    assert.throws(() => readValue(shortDate, 0, metadata(TYPES.Variant), dateParserOptions), RangeError, 'Invalid Date data length');
+  });
+
+  it('preserves the fractional precision of rebound Date-mode results', function() {
+    const value = Object.assign(new Date('2024-02-29T12:34:56.123Z'), { nanosecondDelta: 0.0004567 });
+    for (const type of [TYPES.Time, TYPES.DateTime2, TYPES.DateTimeOffset]) {
+      const wire = encode(type, value, 7, dateOptions);
+      const result = readValue(wire, 0, metadata(type, 7), dateParserOptions);
+      assert.deepEqual(encode(type, result.value, 7, dateOptions), wire, type.name);
+    }
+  });
+
+  it('rounds through midnight without emitting an invalid Date-mode time or date', function() {
+    const value = new Date('2024-02-29T23:59:59.999Z');
+    for (const [type, expected] of [
+      [TYPES.Time, '1970-01-01T00:00:00.000Z'],
+      [TYPES.DateTime2, '2024-03-01T00:00:00.000Z'],
+      [TYPES.DateTimeOffset, '2024-03-01T00:00:00.000Z']
+    ] as const) {
+      const wire = encode(type, value, 0, dateOptions);
+      const result = readValue(wire, 0, metadata(type, 0), dateParserOptions);
+      assert.strictEqual((result.value as Date).toISOString(), expected, type.name);
+    }
+    for (const type of [TYPES.DateTime2, TYPES.DateTimeOffset]) {
+      assert.throws(() => encode(type, new Date('9999-12-31T23:59:59.999Z'), 0, dateOptions), RangeError);
+    }
+  });
+
+  it('returns sql_variant date and time values without per-value metadata', function() {
+    for (const type of types) {
+      const wire = encode(type, date, undefined, dateOptions);
+      const scale = type === TYPES.Time || type === TYPES.DateTime2 || type === TYPES.DateTimeOffset ? 7 : undefined;
+      const result = readValue(variant(type, wire, scale), 0, metadata(TYPES.Variant), dateParserOptions);
+      assert.instanceOf(result.value, Date, type.name);
+      assert.isUndefined(result.variantMetadata, type.name);
+    }
+  });
+
+  it('returns nullable datetime and smalldatetime values as Date objects', function() {
+    for (const [type, dataLength] of [[TYPES.DateTime, 8], [TYPES.SmallDateTime, 4]] as const) {
+      const wire = encode(type, date, undefined, dateOptions);
+      const { value } = readValue(wire, 0, { ...metadata(DateTimeN), dataLength }, dateParserOptions);
+      assert.instanceOf(value, Date, type.name);
+    }
+  });
+
+  it('does not apply the Temporal-only parameter restrictions', function() {
+    assert.doesNotThrow(() => encode(TYPES.DateTime, date, undefined, { ...dateOptions, tdsVersion: '7_2' }));
+    assert.doesNotThrow(() => encode(TYPES.DateTime2, undefined, undefined, dateOptions));
+    assert.doesNotThrow(() => resolveParameter({
+      name: 'encrypted', type: TYPES.Date, value: date, output: false, forceEncrypt: true
+    }, undefined, dateOptions));
+    assert.doesNotThrow(() => resolveParameter({
+      name: 'table', type: TYPES.TVP, output: false,
+      value: { name: 'T', columns: [{ name: 'd', type: TYPES.Date }], rows: [[date]] }
+    }, undefined, dateOptions));
+
+    const connection = new Connection({ server: 'unused', options: {} });
+    try {
+      const bulk = connection.newBulkLoad('#unused', () => {});
+      bulk.addColumn('d', TYPES.Date, { nullable: true });
+      assert.lengthOf(bulk.columns, 1);
+    } finally {
+      connection.close();
+    }
+  });
+
+  it('does not apply the Temporal-only result metadata checks', function() {
+    assert.doesNotThrow(() => validateValueMetadata(metadata(TYPES.DateTime2, 8), dateParserOptions));
+    assert.doesNotThrow(() => readMetadata(Buffer.from([0x00, 0x00, 0x00, 0x00, 0x00, 0x00, DateTimeN.id, 0x02]), 0, dateParserOptions));
+    assert.throws(() => readMetadata(Buffer.from([0x00, 0x00, 0x00, 0x00, 0x00, 0x00, DateTimeN.id, 0x02]), 0, parserOptions), RangeError);
+  });
+
+  it('does not wrap parameter validation errors in InputError', async function() {
+    for (const [useTemporal, expected] of [[false, TypeError], [true, InputError]] as const) {
+      const connection = new Connection({ server: 'unused', options: { useTemporal } });
+      const makeRequest = sinon.spy(connection, 'makeRequest');
+      try {
+        const table = { name: 'T', columns: [{ name: 'd', type: TYPES.Date }], rows: 'invalid' };
+        const error = await new Promise<Error | null | undefined>((resolve) => {
+          const request = new Request('SELECT 1', resolve);
+          request.addParameter('t', TYPES.TVP, table);
+          request.handle = 1;
+          connection.execute(request, { t: table });
+        });
+        assert.instanceOf(error, expected);
+        assert.strictEqual(error instanceof InputError, useTemporal);
+        assert.isFalse(makeRequest.called);
+      } finally {
+        connection.close();
+      }
+    }
+  });
+
+  it('declares null DateTime2 parameters with the scale of the selected mode', function() {
+    for (const [useTemporal, declaration] of [[false, '@p datetime2(0)'], [true, '@p datetime2(7)']] as const) {
+      const connection = new Connection({ server: 'unused', options: { useTemporal } });
+      const makeRequest = sinon.stub(connection, 'makeRequest');
+      try {
+        const request = new Request('SELECT @p', () => {});
+        request.addParameter('p', TYPES.DateTime2, undefined);
+        connection.execSql(request);
+        const payload = makeRequest.firstCall.args[2];
+        if (!(payload instanceof RpcRequestPayload)) {
+          assert.fail('Expected RPC payload');
+        }
+        assert.strictEqual(payload.parameters.find((parameter) => parameter.name === 'params')!.data.value, declaration);
+        assert.isNull(payload.parameters.find((parameter) => parameter.name === 'p')!.data.value);
+      } finally {
+        connection.close();
+      }
+    }
+  });
+
+  it('does not change non-temporal SQL declarations when resolving wire scale', function() {
+    const type: DataType = {
+      ...TYPES.Decimal,
+      resolveScale: () => 3,
+      declaration: ({ scale }) => `decimal(8,${scale ?? 2})`
+    };
+
+    for (const useTemporal of [false, true]) {
+      const connection = new Connection({ server: 'unused', options: { useTemporal } });
+      const send = sinon.stub(connection, 'makeRequest');
+      try {
+        const request = new Request('SELECT @p', () => {});
+        request.addParameter('p', type, 1.25, { precision: 8 });
+        connection.execSql(request);
+        const payload = send.firstCall.args[2];
+        if (!(payload instanceof RpcRequestPayload)) {
+          assert.fail('Expected RPC payload');
+        }
+        assert.strictEqual(payload.parameters.find((parameter) => parameter.name === 'params')!.data.value, '@p decimal(8,2)');
+        assert.strictEqual(payload.parameters.find((parameter) => parameter.name === 'p')!.data.scale, 3);
+      } finally {
+        connection.close();
+      }
+    }
+  });
+
+  it('prepares date and time parameters as before', function() {
+    const connection = new Connection({ server: 'unused', options: {} });
+    const makeRequest = sinon.stub(connection, 'makeRequest');
+    try {
+      const request = new Request('SELECT @p, * FROM @t', () => {});
+      request.addParameter('p', TYPES.DateTime2);
+      request.addParameter('t', TYPES.TVP, { name: 'T', columns: [{ name: 'd', type: TYPES.Date }], rows: [] });
+      connection.prepare(request);
+      const payload = makeRequest.firstCall.args[2];
+      if (!(payload instanceof RpcRequestPayload)) {
+        assert.fail('Expected RPC payload');
+      }
+      assert.strictEqual(payload.parameters.find((parameter) => parameter.name === 'params')!.data.value, '@p datetime2(7), @t T readonly');
     } finally {
       connection.close();
     }

@@ -1,5 +1,7 @@
 import { Connection } from '../../src/tedious';
+import { useUTCDeprecationWarning } from '../../src/token/handler';
 import { assert } from 'chai';
+import * as sinon from 'sinon';
 
 function ensureConnectionIsClosed(connection: Connection, callback: () => void) {
   if (connection.closed) {
@@ -20,14 +22,101 @@ describe('Connection configuration validation', function() {
     config.server = 'localhost';
   });
 
-  for (const option of ['useNewTypes', 'useUTC']) {
-    it(`rejects the removed ${option} option`, function() {
-      for (const value of [undefined, false, true, null, 1, 'true', {}]) {
-        config.options[option] = value;
-        assert.throws(() => new Connection(config), TypeError, /no longer supported/);
+  describe('useTemporal and useUTC options', function() {
+    let emitWarning: sinon.SinonStub;
+    let previouslyEmitted: boolean;
+
+    beforeEach(function() {
+      previouslyEmitted = useUTCDeprecationWarning.emitted;
+      useUTCDeprecationWarning.emitted = false;
+      emitWarning = sinon.stub(process, 'emitWarning');
+    });
+
+    afterEach(function() {
+      emitWarning.restore();
+      useUTCDeprecationWarning.emitted = previouslyEmitted;
+    });
+
+    it('defaults to Date mode with useUTC enabled', function() {
+      const connection = new Connection(config);
+      assert.isFalse(connection.config.options.useTemporal);
+      assert.isTrue(connection.config.options.useUTC);
+      ensureConnectionIsClosed(connection, () => {});
+      sinon.assert.notCalled(emitWarning);
+    });
+
+    it('stores useUTC without a warning when useTemporal is not enabled', function() {
+      for (const value of [true, false]) {
+        config.options.useUTC = value;
+        const connection = new Connection(config);
+        assert.strictEqual(connection.config.options.useUTC, value);
+        ensureConnectionIsClosed(connection, () => {});
+      }
+      sinon.assert.notCalled(emitWarning);
+    });
+
+    it('accepts a boolean useTemporal value', function() {
+      for (const value of [true, false]) {
+        config.options.useTemporal = value;
+        const connection = new Connection(config);
+        assert.strictEqual(connection.config.options.useTemporal, value);
+        ensureConnectionIsClosed(connection, () => {});
+      }
+      sinon.assert.notCalled(emitWarning);
+    });
+
+    it('keeps the option per connection', function() {
+      const temporal = new Connection({ ...config, options: { ...config.options, useTemporal: true } });
+      const dates = new Connection(config);
+      assert.isTrue(temporal.config.options.useTemporal);
+      assert.isFalse(dates.config.options.useTemporal);
+      ensureConnectionIsClosed(temporal, () => {});
+      ensureConnectionIsClosed(dates, () => {});
+    });
+
+    it('rejects the removed useNewTypes option instead of defaulting to Date mode', function() {
+      for (const useNewTypes of [true, false]) {
+        const options = { ...config.options, useNewTypes };
+        assert.throws(() => new Connection({ ...config, options }), TypeError, 'Use "config.options.useTemporal" instead.');
       }
     });
-  }
+
+    it('rejects a non-boolean useTemporal value', function() {
+      for (const value of [null, 1, 'true', {}]) {
+        config.options.useTemporal = value;
+        assert.throws(() => new Connection(config), TypeError, 'The "config.options.useTemporal" property must be of type boolean.');
+      }
+    });
+
+    it('emits a deprecation warning once when useUTC is set with useTemporal enabled', function() {
+      config.options.useTemporal = true;
+      for (const value of [true, false]) {
+        config.options.useUTC = value;
+        const connection = new Connection(config);
+        ensureConnectionIsClosed(connection, () => {});
+      }
+      sinon.assert.calledOnceWithExactly(emitWarning, sinon.match(/useUTC/), { type: 'DeprecationWarning', code: 'TEDIOUS_DEP_USE_UTC' });
+    });
+
+    it('does not warn when useTemporal is enabled without useUTC', function() {
+      config.options.useTemporal = true;
+      config.options.useUTC = undefined;
+      const connection = new Connection(config);
+      ensureConnectionIsClosed(connection, () => {});
+      sinon.assert.notCalled(emitWarning);
+    });
+
+    it('rejects a non-boolean useUTC value', function() {
+      for (const useTemporal of [false, true]) {
+        for (const value of [null, 1, 'true', {}]) {
+          config.options.useTemporal = useTemporal;
+          config.options.useUTC = value;
+          assert.throws(() => new Connection(config), TypeError, 'The "config.options.useUTC" property must be of type boolean.');
+        }
+      }
+      sinon.assert.notCalled(emitWarning);
+    });
+  });
 
   it('default transient retry interval', function() {
     const connection = new Connection(config);

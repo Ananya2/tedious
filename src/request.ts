@@ -175,9 +175,9 @@ class Request extends EventEmitter {
        *
        * * `metadata`
        *
-       *    The same data that is exposed in the `columnMetadata` event, plus
-       *    per-value `variantMetadata` for non-null temporal sql_variant
-       *    results.
+       *    The same data that is exposed in the `columnMetadata` event. When
+       *    `useTemporal` is enabled, non-null temporal sql_variant values
+       *    also include a per-value `variantMetadata` property.
        *
        * * `value`
        *
@@ -277,9 +277,9 @@ class Request extends EventEmitter {
        *   The parameter's output value.
        *
        * @param metadata
-       *   The same data that is exposed in the `columnMetadata` event, plus
-       *   per-value `variantMetadata` for non-null temporal sql_variant
-       *   results.
+       *   The same data that is exposed in the `columnMetadata` event. When
+       *   `useTemporal` is enabled, non-null temporal sql_variant values
+       *   also include a per-value `variantMetadata` property.
        */
       (parameterName: string, value: unknown, metadata: Metadata) => void
   ): this
@@ -479,6 +479,8 @@ class Request extends EventEmitter {
    *   `request.addParameter('createdAt', TYPES.DateTime2, date, { scale: 3 })`
    *   sends the value with three fractional-second digits. For DateTime2
    *   parameters, the default is 7 for non-null values and 0 for `null` values.
+   *   When `useTemporal` is enabled, the default is always 7, and a value with
+   *   more fractional-second digits than its scale is rejected.
    */
   // TODO: `type` must be a valid TDS value type
   addParameter(name: string, type: DataType, value?: unknown, options?: Readonly<ParameterOptions> | null) {
