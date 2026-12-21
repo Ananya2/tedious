@@ -490,6 +490,10 @@ function readNumeric(buf: Buffer, offset: number, dataLength: number, _precision
 }
 
 function readVariant(buf: Buffer, offset: number, options: ParserOptions, dataLength: number): ValueResult {
+  if (dataLength < 2) {
+    throw new Error('Invalid sql_variant header length.');
+  }
+
   const variantLength = dataLength;
 
   let baseType;

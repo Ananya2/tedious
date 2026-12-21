@@ -4,7 +4,7 @@ import { type Collation } from '../collation';
 import { InputError } from '../errors';
 import WritableTrackingBuffer from '../tracking-buffer/writable-tracking-buffer';
 import { isAsyncIterable } from './plp-stream';
-import { hasTemporalColumns } from './temporal';
+import { hasTemporalColumns, isTemporalType } from './temporal';
 
 const TVP_TYPE_ID = 0xF3;
 
@@ -189,11 +189,23 @@ const TVP: DataType = {
   },
 
   async * writeValue(buffer, parameter, options) {
-    const value = parameter.value as TvpValue | null;
+    let value = parameter.value as TvpValue | null;
 
     if (value == null) {
       buffer.writeBuffer(NULL_TABLE);
       return;
+    }
+
+    if (hasTemporalColumns(value)) {
+      value = {
+        ...value,
+        columns: value.columns.map((column) => {
+          if (column.scale == null && isTemporalType(column.type.name) && column.type.resolveScale) {
+            return { ...column, scale: column.type.resolveScale({ ...column, value: undefined, output: false }) };
+          }
+          return column;
+        })
+      };
     }
 
     if (Array.isArray(value.rows)) {

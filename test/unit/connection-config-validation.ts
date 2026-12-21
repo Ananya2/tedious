@@ -74,6 +74,13 @@ describe('Connection configuration validation', function() {
       ensureConnectionIsClosed(dates, () => {});
     });
 
+    it('rejects the removed useNewTypes option instead of defaulting to Date mode', function() {
+      for (const useNewTypes of [true, false]) {
+        const options = { ...config.options, useNewTypes };
+        assert.throws(() => new Connection({ ...config, options }), TypeError, 'Use "config.options.useTemporal" instead.');
+      }
+    });
+
     it('rejects a non-boolean useTemporal value', function() {
       for (const value of [null, 1, 'true', {}]) {
         config.options.useTemporal = value;
