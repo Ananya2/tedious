@@ -1,5 +1,5 @@
 import { type DataType } from '../data-type';
-import { daysSinceYearOne, timeLength, writeTimeOfDay, writeTemporal, type TemporalValue } from './temporal';
+import { writeDateWithCarry, timeLength, writeTimeOfDay, writeTemporal, type TemporalValue } from './temporal';
 
 const DateTimeOffset: DataType & { resolveScale: NonNullable<DataType['resolveScale']> } = {
   id: 0x2B,
@@ -36,8 +36,8 @@ const DateTimeOffset: DataType & { resolveScale: NonNullable<DataType['resolveSc
     }
 
     buffer.writeUInt8(timeLength(parameter.scale) + 5);
-    writeTimeOfDay(buffer, value, parameter.scale!, true);
-    buffer.writeUInt24LE(daysSinceYearOne(value, true));
+    const carry = writeTimeOfDay(buffer, value, parameter.scale!, true);
+    writeDateWithCarry(buffer, value, true, carry);
     buffer.writeInt16LE(-value.getTimezoneOffset());
   },
 

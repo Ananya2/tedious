@@ -3198,7 +3198,8 @@ class Connection extends EventEmitter {
         }));
       }
     } catch (error: any) {
-      const activeExecution = this.request === request && this.config.options.useTemporal && error instanceof InputError;
+      const activeExecution = (this.request === request || request.connection?.request === request) &&
+        this.config.options.useTemporal && error instanceof InputError;
       if (!activeExecution) {
         request.error = error;
       }

@@ -1,9 +1,8 @@
 import { type DataType } from '../data-type';
 import DateTimeN from './datetimen';
-import { writeLegacyTemporal } from './temporal';
+import { daysSinceYearOne, epochDay, writeLegacyTemporal } from './temporal';
 
-const EPOCH_DATE = new Date(1900, 0, 1);
-const UTC_EPOCH_DATE = new Date(Date.UTC(1900, 0, 1));
+const EPOCH_DAY = epochDay(1900, 1, 1) - epochDay(1, 1, 1);
 
 const TYPE_INFO = Buffer.from([DateTimeN.id, 0x04]);
 
@@ -32,15 +31,10 @@ const SmallDateTime: DataType = {
       return;
     }
 
-    let days: number, minutes: number;
-    if (options.useUTC) {
-      days = Math.floor((value.getTime() - UTC_EPOCH_DATE.getTime()) / (1000 * 60 * 60 * 24));
-      minutes = (value.getUTCHours() * 60) + value.getUTCMinutes();
-    } else {
-      const dstDiff = -(value.getTimezoneOffset() - EPOCH_DATE.getTimezoneOffset()) * 60 * 1000;
-      days = Math.floor((value.getTime() - EPOCH_DATE.getTime() + dstDiff) / (1000 * 60 * 60 * 24));
-      minutes = (value.getHours() * 60) + value.getMinutes();
-    }
+    const days = daysSinceYearOne(value, options.useUTC) - EPOCH_DAY;
+    const minutes = options.useUTC ?
+      value.getUTCHours() * 60 + value.getUTCMinutes() :
+      value.getHours() * 60 + value.getMinutes();
 
     buffer.writeUInt8(0x04);
     buffer.writeUInt16LE(days);

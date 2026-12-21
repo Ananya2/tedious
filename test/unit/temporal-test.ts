@@ -816,7 +816,8 @@ describe('date, time, datetime2 and datetimeoffset values', function() {
 
   it('does not complete or alter an in-flight execution when a second execute has an invalid Temporal value', async function() {
     const connection = new Connection({ server: 'unused', options: { useTemporal: true } });
-    const send = sinon.spy(connection, 'makeRequest');
+    const otherConnection = new Connection({ server: 'unused', options: { useTemporal: true } });
+    const send = sinon.spy(otherConnection, 'makeRequest');
     const callback = sinon.spy();
     const completed = sinon.spy();
     const request = new Request('SELECT @p', callback);
@@ -827,10 +828,11 @@ describe('date, time, datetime2 and datetimeoffset values', function() {
 
     try {
       connection.request = request;
+      request.connection = connection;
       request.error = originalError;
       request.cancel();
 
-      connection.execute(request, { p: '12:00' });
+      otherConnection.execute(request, { p: '12:00' });
       await new Promise<void>((resolve) => setImmediate(resolve));
 
       assert.isTrue(callback.calledOnce);
@@ -849,6 +851,7 @@ describe('date, time, datetime2 and datetimeoffset values', function() {
       assert.isTrue(completed.calledOnce);
       assert.isFalse(request.canceled);
     } finally {
+      otherConnection.close();
       connection.close();
     }
   });
@@ -1329,6 +1332,31 @@ describe('when useTemporal is not enabled', function() {
   it('selects the encoding from the options of each connection', function() {
     assert.throws(() => encode(TYPES.DateTime2, date), TypeError, 'globalThis.Temporal');
     assert.deepEqual(encode(TYPES.DateTime2, date, undefined, dateOptions), encode(TYPES.DateTime2, date, undefined, { ...dateOptions, useTemporal: false }));
+  });
+
+  it('preserves the fractional precision of rebound Date-mode results', function() {
+    const value = Object.assign(new Date('2024-02-29T12:34:56.123Z'), { nanosecondDelta: 0.0004567 });
+    for (const type of [TYPES.Time, TYPES.DateTime2, TYPES.DateTimeOffset]) {
+      const wire = encode(type, value, 7, dateOptions);
+      const result = readValue(wire, 0, metadata(type, 7), dateParserOptions);
+      assert.deepEqual(encode(type, result.value, 7, dateOptions), wire, type.name);
+    }
+  });
+
+  it('rounds through midnight without emitting an invalid Date-mode time or date', function() {
+    const value = new Date('2024-02-29T23:59:59.999Z');
+    for (const [type, expected] of [
+      [TYPES.Time, '1970-01-01T00:00:00.000Z'],
+      [TYPES.DateTime2, '2024-03-01T00:00:00.000Z'],
+      [TYPES.DateTimeOffset, '2024-03-01T00:00:00.000Z']
+    ] as const) {
+      const wire = encode(type, value, 0, dateOptions);
+      const result = readValue(wire, 0, metadata(type, 0), dateParserOptions);
+      assert.strictEqual((result.value as Date).toISOString(), expected, type.name);
+    }
+    for (const type of [TYPES.DateTime2, TYPES.DateTimeOffset]) {
+      assert.throws(() => encode(type, new Date('9999-12-31T23:59:59.999Z'), 0, dateOptions), RangeError);
+    }
   });
 
   it('returns sql_variant date and time values without per-value metadata', function() {

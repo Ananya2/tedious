@@ -198,10 +198,13 @@ const TVP: DataType = {
 
     if (hasTemporalColumns(value)) {
       value = {
-        ...value,
+        name: value.name,
+        schema: value.schema,
+        rows: value.rows,
         columns: value.columns.map((column) => {
           if (column.scale == null && isTemporalType(column.type.name) && column.type.resolveScale) {
-            return { ...column, scale: column.type.resolveScale({ ...column, value: undefined, output: false }) };
+            const { name, type, length, precision } = column;
+            return { name, type, length, precision, scale: column.type.resolveScale({ name, type, length, precision, value: undefined, output: false }) };
           }
           return column;
         })
