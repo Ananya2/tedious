@@ -829,8 +829,10 @@ describe('date, time, datetime2 and datetimeoffset values', function() {
               let failure: Error | null | undefined;
               let errors = 0;
               let callbacks = 0;
+              let prepared = 0;
               const request = new Request('SELECT @p', (error) => { failure = error; callbacks++; });
               request.on('error', (error) => { failure = error; errors++; });
+              request.on('prepared', () => { prepared++; });
               request.addParameter('p', type, value);
               if (method === 'execute') {
                 connection.execute(request, { p: value });
@@ -842,8 +844,9 @@ describe('date, time, datetime2 and datetimeoffset values', function() {
               assert.instanceOf(failure?.cause, TypeError);
               assert.include((failure?.cause as Error).message, 'TDS 7.3.A');
               assert.include(failure!.message, "'p'");
-              assert.strictEqual(errors, 0);
-              assert.strictEqual(callbacks, 1);
+              assert.strictEqual(errors, method === 'prepare' ? 1 : 0);
+              assert.strictEqual(callbacks, method === 'prepare' ? 0 : 1);
+              assert.strictEqual(prepared, 0);
               assert.isFalse(makeRequest.called);
               assert.isUndefined(request.connection);
             }
