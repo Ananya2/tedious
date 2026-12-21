@@ -3319,9 +3319,11 @@ class Connection extends EventEmitter {
           return;
         }
 
-        // Use the normal prepare event path only when an error listener can handle it.
-        request.preparing = request.listenerCount('error') > 0;
-        request.callback(error);
+        if (request.listenerCount('error') > 0) {
+          request.emit('error', error);
+        } else {
+          request.callback(error);
+        }
       });
 
       return;

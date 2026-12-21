@@ -113,10 +113,12 @@ describe('VECTOR declaration compatibility', function() {
     const callback = sinon.spy();
     const error = sinon.spy();
     const prepared = sinon.spy();
+    const completed = sinon.spy();
     const request = new Request('SELECT @v', callback);
     request.addParameter('v', TYPES.Vector, new Float32Array([NaN]));
     request.on('error', error);
     request.on('prepared', prepared);
+    request.on('requestCompleted', completed);
 
     connection.prepare(request);
     assert.isFalse(error.called);
@@ -127,6 +129,7 @@ describe('VECTOR declaration compatibility', function() {
     assert.strictEqual(error.firstCall.args[0].code, 'EPARAM');
     assert.isFalse(callback.called);
     assert.isFalse(prepared.called);
+    assert.isFalse(completed.called);
     assert.isFalse(send.called);
     assert.isFalse(request.preparing);
   });
