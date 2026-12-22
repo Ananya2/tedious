@@ -3080,19 +3080,24 @@ class Connection extends EventEmitter {
       }
       // An invalid declaration must not affect another execution of this
       // request that is in progress.
-      const activeExecution = this.request === request || request.connection?.request === request;
+      const wasActive = this.request === request || request.connection?.request === request;
+      if (!wasActive) {
+        request.error = error;
+      }
 
       process.nextTick(() => {
         this.debug.log(error.message);
-        if (request.listenerCount('error') > 0) {
-          request.emit('error', error);
+        if (wasActive || this.request === request || request.connection?.request === request) {
+          request.userCallback(error);
           return;
         }
 
-        const callback = activeExecution || this.request === request || request.connection?.request === request ?
-          request.userCallback :
-          originalCallback(request);
-        callback.call(request, error);
+        if (request.listenerCount('error') > 0) {
+          request.canceled = false;
+          request.emit('error', error);
+        } else {
+          originalCallback(request).call(request, error);
+        }
       });
 
       return;

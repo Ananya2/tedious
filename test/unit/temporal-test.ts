@@ -780,7 +780,7 @@ describe('date, time, datetime2 and datetimeoffset values', function() {
   });
 
   for (const listen of [false, true]) {
-    it(`reports invalid prepare metadata without completing an active execution (${listen ? 'event' : 'callback'})`, async function() {
+    it(`reports invalid prepare metadata to the callback without completing an active execution (${listen ? 'with' : 'without'} error listener)`, async function() {
       const connection = new Connection({ server: 'unused', options: { useTemporal: true } });
       const callback = sinon.spy();
       const errorEvent = sinon.spy();
@@ -800,15 +800,111 @@ describe('date, time, datetime2 and datetimeoffset values', function() {
         connection.prepare(request);
         assert.isFalse(errorEvent.called || callback.called);
         await new Promise<void>((resolve) => setImmediate(resolve));
-        const delivered = listen ? errorEvent : callback;
-        assert.isTrue(delivered.calledOnce);
-        assert.instanceOf(delivered.firstCall.args[0], InputError);
-        assert.isFalse((listen ? callback : errorEvent).called);
+        assert.isTrue(callback.calledOnce);
+        assert.instanceOf(callback.firstCall.args[0], InputError);
+        assert.isFalse(errorEvent.called);
         assert.isFalse(send.called || completed.called);
         assert.strictEqual(connection.request, request);
         assert.strictEqual(request.error, activeError);
         assert.isTrue(request.canceled);
       } finally {
+        connection.close();
+      }
+    });
+  }
+
+  it('emits one asynchronous error for invalid prepare metadata when a listener is registered', async function() {
+    const connection = new Connection({ server: 'unused', options: { useTemporal: true } });
+    const send = sinon.spy(connection, 'makeRequest');
+    const callback = sinon.spy();
+    const error = sinon.spy();
+    const prepared = sinon.spy();
+    const completed = sinon.spy();
+    const request = new Request('SELECT @p', callback);
+    request.addParameter('p', TYPES.Time, undefined, { scale: 8 });
+    request.on('error', error);
+    request.on('prepared', prepared);
+    request.on('requestCompleted', completed);
+
+    try {
+      connection.prepare(request);
+      assert.isFalse(error.called);
+      await new Promise<void>((resolve) => setImmediate(resolve));
+
+      assert.isTrue(error.calledOnce);
+      assert.instanceOf(error.firstCall.args[0], InputError);
+      assert.strictEqual(request.error, error.firstCall.args[0]);
+      assert.isFalse(callback.called);
+      assert.isFalse(prepared.called);
+      assert.isFalse(completed.called);
+      assert.isFalse(send.called);
+      assert.isFalse(request.preparing);
+    } finally {
+      connection.close();
+    }
+  });
+
+  it('clears canceled state before an error listener retries a failed prepare', async function() {
+    const connection = new Connection({ server: 'unused', options: { useTemporal: true } });
+    const send = sinon.stub(connection, 'makeRequest').callsFake((request) => {
+      request.callback(request.canceled ? new RequestError('Canceled.', 'ECANCEL') : undefined);
+    });
+    const errors: Error[] = [];
+    let canceledOnError: boolean | undefined;
+    const request = new Request('SELECT @p', () => {});
+    request.addParameter('p', TYPES.Time, undefined, { scale: 8 });
+    request.on('error', (error) => {
+      errors.push(error);
+      if (errors.length === 1) {
+        canceledOnError = request.canceled;
+        request.parameters[0].scale = 7;
+        connection.prepare(request);
+      }
+    });
+    const prepared = sinon.spy();
+    request.on('prepared', prepared);
+    request.canceled = true;
+
+    try {
+      connection.prepare(request);
+      await new Promise<void>((resolve) => setImmediate(resolve));
+
+      assert.lengthOf(errors, 1);
+      assert.isFalse(canceledOnError);
+      assert.isTrue(prepared.calledOnce);
+      assert.isTrue(send.calledOnce);
+      assert.isFalse(request.canceled);
+    } finally {
+      connection.close();
+    }
+  });
+
+  for (const wasActive of [false, true]) {
+    it(`keeps prepare metadata failures off the error event when a request ${wasActive ? 'finishes' : 'starts'} before delivery`, async function() {
+      const connection = new Connection({ server: 'unused', options: { useTemporal: true } });
+      const callback = sinon.spy();
+      const error = sinon.spy();
+      const request = new Request('SELECT @p', callback);
+      request.addParameter('p', TYPES.Time, undefined, { scale: 8 });
+      request.on('error', error);
+      try {
+        connection.request = wasActive ? request : undefined;
+        connection.prepare(request);
+
+        const activeError = new RequestError('active failure', 'EREQUEST');
+        connection.request = wasActive ? undefined : request;
+        request.preparing = !wasActive;
+        request.error = activeError;
+        await new Promise<void>((resolve) => setImmediate(resolve));
+
+        assert.isTrue(callback.calledOnce);
+        assert.instanceOf(callback.firstCall.args[0], InputError);
+        assert.notStrictEqual(callback.firstCall.args[0], activeError);
+        assert.isFalse(error.called);
+        assert.strictEqual(request.preparing, !wasActive);
+        assert.strictEqual(request.error, activeError);
+      } finally {
+        connection.request = undefined;
         connection.close();
       }
     });
