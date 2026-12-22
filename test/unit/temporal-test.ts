@@ -910,6 +910,57 @@ describe('date, time, datetime2 and datetimeoffset values', function() {
     });
   }
 
+  for (const abortedFirst of [false, true]) {
+    it(`does not let a prepare failure retry a request whose aborted prepare ${abortedFirst ? 'was' : 'is'} pending before delivery`, async function() {
+      const connection = new Connection({ server: 'unused', options: { useTemporal: true } });
+      connection.state = connection.STATE.LOGGED_IN;
+      const send = sinon.stub(connection, 'makeRequest').callThrough();
+      send.onSecondCall().returns(undefined);
+      const callback = sinon.spy();
+      const errors: Error[] = [];
+      const prepared = sinon.spy();
+      const request = new Request('SELECT @p', callback);
+      request.addParameter('p', TYPES.Time);
+      request.on('prepared', prepared);
+      request.on('error', (error) => {
+        errors.push(error);
+        if (error instanceof InputError) {
+          request.parameters[0].scale = 7;
+          connection.prepare(request);
+        }
+      });
+      const abortedPrepare = () => {
+        request.parameters[0].scale = 7;
+        connection.prepare(request, { signal: AbortSignal.abort() });
+      };
+      const invalidPrepare = () => {
+        request.parameters[0].scale = 8;
+        connection.prepare(request);
+      };
+
+      try {
+        if (abortedFirst) {
+          abortedPrepare();
+          invalidPrepare();
+        } else {
+          invalidPrepare();
+          abortedPrepare();
+        }
+        await new Promise<void>((resolve) => setImmediate(resolve));
+
+        assert.isTrue(callback.calledOnce);
+        assert.instanceOf(callback.firstCall.args[0], InputError);
+        assert.lengthOf(errors, 1);
+        assert.strictEqual((errors[0] as RequestError).code, 'ABORT_ERR');
+        assert.isTrue(send.calledOnce);
+        assert.isFalse(prepared.called);
+        assert.isUndefined(request.error);
+      } finally {
+        connection.state = connection.STATE.FINAL;
+      }
+    });
+  }
+
   it('does not complete or alter an in-flight execution when a second execute has an invalid Temporal value', async function() {
     const connection = new Connection({ server: 'unused', options: { useTemporal: true } });
     const otherConnection = new Connection({ server: 'unused', options: { useTemporal: true } });
