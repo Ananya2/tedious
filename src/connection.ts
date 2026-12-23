@@ -199,6 +199,14 @@ const DEFAULT_LANGUAGE = 'us_english';
  */
 const DEFAULT_DATEFORMAT = 'mdy';
 
+/**
+ * Executions that were canceled before being sent and have not called back
+ * yet. Unlike sent executions, they are not tracked by `connection.request`.
+ *
+ * @private
+ */
+const pendingCanceledExecutions = new WeakSet<Request | BulkLoad>();
+
 interface AzureActiveDirectoryMsiAppServiceAuthentication {
   type: 'azure-active-directory-msi-app-service';
   options: {
@@ -3114,20 +3122,28 @@ class Connection extends EventEmitter {
         throw error;
       }
       // An invalid declaration must not affect another execution of this
-      // request that is in progress.
-      const activeExecution = this.request === request || request.connection?.request === request;
+      // request that is in progress, including a canceled one that has not
+      // called back yet.
+      const isActive = () => this.request === request || request.connection?.request === request ||
+        pendingCanceledExecutions.has(request);
+      const wasActive = isActive();
+      if (!wasActive) {
+        request.error = error;
+      }
 
       process.nextTick(() => {
         this.debug.log(error.message);
-        if (request.listenerCount('error') > 0) {
-          request.emit('error', error);
+        if (wasActive || isActive()) {
+          request.userCallback(error);
           return;
         }
 
-        const callback = activeExecution || this.request === request || request.connection?.request === request ?
-          request.userCallback :
-          originalCallback(request);
-        callback.call(request, error);
+        if (request.listenerCount('error') > 0) {
+          request.canceled = false;
+          request.emit('error', error);
+        } else {
+          originalCallback(request).call(request, error);
+        }
       });
 
       return;
@@ -3502,7 +3518,9 @@ class Connection extends EventEmitter {
     abortOnSignal(request, signal);
 
     if (request.canceled) {
+      pendingCanceledExecutions.add(request);
       process.nextTick(() => {
+        pendingCanceledExecutions.delete(request);
         request.callback(new RequestError('Canceled.', 'ECANCEL'));
       });
     } else {
